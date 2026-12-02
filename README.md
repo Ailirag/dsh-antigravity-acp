@@ -1,4 +1,4 @@
-# dsh-antigravity-acp
+# @ailirag/dsh-antigravity-acp
 
 Native **Antigravity CLI (`agy`)** ACP model provider for **DeepSeek Harness (DSH)** with an authenticated loopback **MCP tool bridge** routed through DSH `AgentLoop`.
 
@@ -30,7 +30,12 @@ dsh plugin --profile web add git+https://github.com/Ailirag/dsh-antigravity-acp.
    ```text
    https://raw.githubusercontent.com/Ailirag/dsh-antigravity-acp/main/market-index.json
    ```
-3. Install **Antigravity ACP** (`dsh-antigravity-acp`) from the **Discover** tab.
+3. Install **Antigravity ACP** (`@ailirag/dsh-antigravity-acp`) from the **Discover** tab.
+
+### Via npm (once published)
+```bash
+dsh plugin --profile web add @ailirag/dsh-antigravity-acp
+```
 
 ## Configuration
 
@@ -38,7 +43,7 @@ In `cordis.patch.yml` (under `id: antigravity-acp`):
 
 ```yaml
 - id: antigravity-acp
-  name: dsh-antigravity-acp
+  name: '@ailirag/dsh-antigravity-acp'
   config:
     # Optional: explicit absolute path to agy executable (otherwise auto-detected)
     # exe: 'C:\Users\you\AppData\Local\agy\bin\agy.exe'

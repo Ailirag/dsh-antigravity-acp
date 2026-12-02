@@ -1,6 +1,9 @@
 {
-  "name": "dsh-antigravity-acp",
-  "version": "1.0.0",
+  "name": "@ailirag/dsh-antigravity-acp",
+  "version": "1.0.1",
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "Native Antigravity CLI (ACP) model provider for DeepSeek Harness with DSH AgentLoop MCP tool bridge.",
   "license": "MIT",
   "author": "Ailirag",

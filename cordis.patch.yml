@@ -1,4 +1,4 @@
 - insert:
     - id: antigravity-acp
-      name: dsh-antigravity-acp
+      name: '@ailirag/dsh-antigravity-acp'
       config: {}
