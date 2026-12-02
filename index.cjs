@@ -83,14 +83,14 @@ async function verify(exe, expectedSha256, signal) {
 
 const PROVIDER = 'antigravity-acp';
 const nativeModels = [
-  { id: 'gemini-4-neon', name: 'Gemini 4 Neon', contextWindow: 400000, levels: ['low', 'medium', 'high', 'xhigh'] },
-  { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', contextWindow: 128000, levels: ['low', 'medium', 'high', 'xhigh'] },
-  { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', contextWindow: 400000, levels: ['low', 'medium', 'high'] },
-  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', contextWindow: 200000, levels: ['low', 'medium', 'high'] },
-  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', contextWindow: 200000, levels: ['low', 'medium', 'high'] },
-  { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', contextWindow: 400000, levels: null },
-  { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)', contextWindow: 400000, levels: null },
-  { id: 'gemini-pro-orchestrator-argon', name: 'Orchestrator (Argon)', contextWindow: 400000, levels: null },
+  { id: 'gemini-4-neon', name: 'Gemini 4 Neon', contextWindow: 1048576, levels: ['low', 'medium', 'high', 'xhigh'] },
+  { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', contextWindow: 1048576, levels: ['low', 'medium', 'high', 'xhigh'] },
+  { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', contextWindow: 1048576, levels: ['low', 'medium', 'high'] },
+  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', contextWindow: 1000000, levels: ['low', 'medium', 'high'] },
+  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', contextWindow: 1000000, levels: ['low', 'medium', 'high'] },
+  { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', contextWindow: 1048576, levels: null },
+  { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)', contextWindow: 1048576, levels: null },
+  { id: 'gemini-pro-orchestrator-argon', name: 'Orchestrator (Argon)', contextWindow: 1048576, levels: null },
 ];
 const allModels = nativeModels.flatMap(m => (m.levels ? m.levels.map(level => `${m.id}-${level}`) : [m.id]));
 const models = ['gemini-4-neon-high', ...allModels.filter(id => id !== 'gemini-4-neon-high')];
@@ -590,7 +590,7 @@ function apply(ctx, config) {
 
   const statusTracker = createStatusTracker({
     resolveExe: () => exe,
-    verifyExe: signal => verify(exe, expectedSha256, signal),
+    verifyExe: (_exe, signal) => verify(exe, expectedSha256, signal),
     cwdFallback: os.tmpdir(),
   });
 

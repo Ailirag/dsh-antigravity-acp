@@ -17,9 +17,11 @@ const {
 
 test('resolveModel metadata includes context.contextWindow and image modality', () => {
   const m = info('antigravity-acp', 'gemini-4-hydrogen-medium');
-  assert.equal(m.contextWindow, 128000);
-  assert.deepEqual(m.context, { contextWindow: 128000 });
+  assert.equal(m.contextWindow, 1048576);
+  assert.deepEqual(m.context, { contextWindow: 1048576 });
   assert.deepEqual(m.inputModalities, ['text', 'image']);
+  const claude = info('antigravity-acp', 'claude-sonnet-5-5-medium');
+  assert.deepEqual(claude.context, { contextWindow: 1000000 });
 });
 
 test('computeImageTarget preserves small images and scales oversized images', () => {
@@ -190,4 +192,23 @@ test('createStatusTracker records init, tier, usage_update, and turn usage', () 
   assert.equal(snap.sessionUsage.totalTokens, 350);
   assert.equal(snap.totals.totalTokens, 350);
   assert.equal(snap.quotaBucketsAvailable, false);
+});
+
+test('createStatusTracker.probe passes (exe, signal) to verifyExe without treating exe as AbortSignal', async () => {
+  let seenExe;
+  let seenSignal;
+  const ac = new AbortController();
+  const tracker = createStatusTracker({
+    resolveExe: () => 'C:\\fake\\agy.exe',
+    verifyExe: async (exeArg, sigArg) => {
+      seenExe = exeArg;
+      seenSignal = sigArg;
+      throw Error('stop-after-verify');
+    },
+  });
+  const res = await tracker.probe({ refresh: true, signal: ac.signal });
+  assert.equal(seenExe, 'C:\\fake\\agy.exe');
+  assert.equal(seenSignal, ac.signal);
+  assert.equal(res.ok, false);
+  assert.match(res.reason, /stop-after-verify/);
 });
