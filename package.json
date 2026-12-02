@@ -1,0 +1,56 @@
+{
+  "name": "dsh-antigravity-acp",
+  "version": "1.0.0",
+  "description": "Native Antigravity CLI (ACP) model provider for DeepSeek Harness with DSH AgentLoop MCP tool bridge.",
+  "license": "MIT",
+  "author": "Ailirag",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ailirag/dsh-antigravity-acp.git"
+  },
+  "homepage": "https://github.com/Ailirag/dsh-antigravity-acp#readme",
+  "bugs": {
+    "url": "https://github.com/Ailirag/dsh-antigravity-acp/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "dsh-bundle",
+    "antigravity",
+    "acp",
+    "mcp",
+    "llm-provider"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./index.cjs",
+  "exports": {
+    ".": "./index.cjs",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.cjs"
+  },
+  "files": [
+    "index.cjs",
+    "acp.cjs",
+    "mcp.cjs",
+    "mcp-stdio.cjs",
+    "tool-gap.cjs",
+    "session-bindings.cjs",
+    "schema.cjs",
+    "prompt-watchdog.cjs",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
