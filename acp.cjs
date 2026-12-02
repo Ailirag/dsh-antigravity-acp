@@ -11,6 +11,16 @@ const DEFAULT_OPERATION_TIMEOUT_MS = 60_000;
 const DEFAULT_PROMPT_IDLE_MS = 300_000;
 const DEFAULT_PROMPT_WORK_IDLE_MS = 1_800_000;
 
+function resolvePermissionOutcome(params, outcome) {
+  if (outcome && typeof outcome === 'object') return outcome;
+  const options = Array.isArray(params?.options) ? params.options : [];
+  const reject =
+    options.find(o => o?.kind === 'reject_once' && typeof o?.optionId === 'string' && o.optionId) ??
+    options.find(o => typeof o?.kind === 'string' && o.kind.startsWith('reject') && typeof o?.optionId === 'string' && o.optionId);
+  if (reject) return { outcome: 'selected', optionId: reject.optionId };
+  return { outcome: 'cancelled' };
+}
+
 function redact(text) {
   if (typeof text !== 'string' || !text) return '';
   return text
@@ -32,8 +42,6 @@ function connect(exe, cwd, handlers = {}, options = {}) {
     'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'USERPROFILE', 'APPDATA',
     'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'PROGRAMDATA',
     'USERNAME', 'OS', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'PATH',
-    'HOME', 'USER', 'LOGNAME', 'SHELL', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME',
-    'XDG_DATA_HOME', 'LANG', 'LC_ALL', 'TERM',
     'SSL_CERT_FILE', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
   ]);
   const env = Object.fromEntries(
@@ -132,11 +140,11 @@ function connect(exe, cwd, handlers = {}, options = {}) {
             .then(
               outcome => {
                 releasePerm?.();
-                write({ id: m.id, result: { outcome: outcome || { outcome: 'cancelled' } } });
+                write({ id: m.id, result: { outcome: resolvePermissionOutcome(m.params, outcome) } });
               },
               () => {
                 releasePerm?.();
-                write({ id: m.id, result: { outcome: { outcome: 'cancelled' } } });
+                write({ id: m.id, result: { outcome: resolvePermissionOutcome(m.params, undefined) } });
               }
             );
         } else {
@@ -340,4 +348,4 @@ function connect(exe, cwd, handlers = {}, options = {}) {
   };
 }
 
-module.exports = { connect, redact };
+module.exports = { connect, redact, resolvePermissionOutcome };

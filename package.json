@@ -1,6 +1,6 @@
 {
   "name": "@ailirag/dsh-antigravity-acp",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "publishConfig": {
     "access": "public"
   },
@@ -30,6 +30,7 @@
   "main": "./index.cjs",
   "exports": {
     ".": "./index.cjs",
+    "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -45,6 +46,8 @@
     "session-bindings.cjs",
     "schema.cjs",
     "prompt-watchdog.cjs",
+    "quota.cjs",
+    "client.js",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
@@ -54,6 +57,13 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   }
 }

@@ -8,6 +8,9 @@ Native **Antigravity CLI (`agy`)** ACP model provider for **DeepSeek Harness (DS
 - **DSH remains the tool & permission authority**: native ACP `fs.readTextFile`, `fs.writeTextFile`, and `terminal` capabilities stay disabled (`false`). Only local development tools admitted to the current DSH `AgentLoop` step are projected to an ephemeral authenticated `127.0.0.1` MCP broker.
 - **Warm ACP sessions & incremental context**: reuses the ACP session/process across turns, deduplicates DSH `system` and `runtime-context` (`<system-reminder>`) snapshots, and sends only changed sections on subsequent turns.
 - **Parallel tool batching & recovery**: batches concurrent MCP tool calls (with overflow staging), supports `reasoning-delta` and `usage` reporting, and recovers cleanly from cancellation, compaction, or model switching.
+- **Native image input & base64 guard**: supports `image` input modality (forwarding resized images via `session/prompt`) and strips oversized base64 / data-URI payloads from tool results so history stays compact.
+- **Graceful permission refusal**: replies to denied `session/request_permission` prompts with `reject_once` / `reject*` when offered by `agy` so turns continue cleanly instead of aborting.
+- **Local ACP status dock & `antigravity_status` tool**: exposes subscription tier, CLI version, live context window fill, and session token counters in the composer dock (`conversation.composer.dock`) and via `antigravity_status`.
 
 > **Note:** `agy` runs as a host child process under your OS user account; project `cwd` provides context, not an OS sandbox.
 

@@ -1,0 +1,193 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const os = require('node:os');
+const path = require('node:path');
+const fs = require('node:fs');
+
+const { resolvePermissionOutcome, connect } = require('../acp.cjs');
+const { sanitizeToolText, formatResultContent } = require('../tool-gap.cjs');
+const { createStatusTracker } = require('../quota.cjs');
+const {
+  info,
+  computeImageTarget,
+  buildAcpPromptParts,
+} = require('../index.cjs');
+
+test('resolveModel metadata includes context.contextWindow and image modality', () => {
+  const m = info('antigravity-acp', 'gemini-4-hydrogen-medium');
+  assert.equal(m.contextWindow, 128000);
+  assert.deepEqual(m.context, { contextWindow: 128000 });
+  assert.deepEqual(m.inputModalities, ['text', 'image']);
+});
+
+test('computeImageTarget preserves small images and scales oversized images', () => {
+  assert.deepEqual(computeImageTarget({ width: 800, height: 600 }), {
+    width: 800,
+    height: 600,
+    maxBytes: 4 * 1024 * 1024,
+  });
+  const scaled = computeImageTarget({ width: 3200, height: 1600 });
+  assert.equal(scaled.width, 1600);
+  assert.equal(scaled.height, 800);
+  assert.equal(scaled.maxBytes, 4 * 1024 * 1024);
+  assert.deepEqual(computeImageTarget(undefined), {
+    width: 1024,
+    height: 1024,
+    maxBytes: 4 * 1024 * 1024,
+  });
+});
+
+test('resolvePermissionOutcome prefers reject_once, then reject*, then cancelled', () => {
+  assert.deepEqual(
+    resolvePermissionOutcome(
+      { options: [{ kind: 'allow_once', optionId: 'a1' }, { kind: 'reject_always', optionId: 'ra' }, { kind: 'reject_once', optionId: 'ro' }] },
+      undefined
+    ),
+    { outcome: 'selected', optionId: 'ro' }
+  );
+  assert.deepEqual(
+    resolvePermissionOutcome(
+      { options: [{ kind: 'allow_once', optionId: 'a1' }, { kind: 'reject_always', optionId: 'ra' }] },
+      undefined
+    ),
+    { outcome: 'selected', optionId: 'ra' }
+  );
+  assert.deepEqual(
+    resolvePermissionOutcome({ options: [{ kind: 'allow_once', optionId: 'a1' }] }, undefined),
+    { outcome: 'cancelled' }
+  );
+  assert.deepEqual(
+    resolvePermissionOutcome({ options: [] }, { outcome: 'selected', optionId: 'allow_once' }),
+    { outcome: 'selected', optionId: 'allow_once' }
+  );
+});
+
+test('acp.cjs replies with reject_once optionId on denied permission over stdio', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-perm-test-'));
+  const fakeScript = path.join(dir, 'fake-acp.cjs');
+  fs.writeFileSync(fakeScript, `
+    let buf = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', chunk => {
+      buf += chunk;
+      let idx;
+      while ((idx = buf.indexOf('\\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === 'session/prompt') {
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0',
+            id: 99,
+            method: 'session/request_permission',
+            params: {
+              sessionId: msg.params.sessionId,
+              toolCall: { title: 'Run bash' },
+              options: [
+                { kind: 'allow_once', optionId: 'allow_once' },
+                { kind: 'reject_once', optionId: 'reject_once' }
+              ]
+            }
+          }) + '\\n');
+        } else if (msg.id === 99) {
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: { stopReason: 'end_turn', sawOutcome: msg.result.outcome }
+          }) + '\\n');
+        }
+      }
+    });
+  `, 'utf8');
+
+  const wire = connect(process.execPath, dir, {
+    onPermission() { return undefined; },
+  }, { command: process.execPath, args: [fakeScript] });
+
+  try {
+    const res = await wire.prompt({ sessionId: 's1', prompt: [{ type: 'text', text: 'hi' }] });
+    assert.deepEqual(res.sawOutcome, { outcome: 'selected', optionId: 'reject_once' });
+  } finally {
+    await wire.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sanitizeToolText strips huge data URIs and raw base64 blobs without touching normal text', () => {
+  const normal = 'const x = { ok: true, token: "abc123" };\n// normal log line';
+  assert.equal(sanitizeToolText(normal), normal);
+
+  const dataUri = `prefix data:image/png;base64,${'A'.repeat(400)} suffix`;
+  const cleanUri = sanitizeToolText(dataUri);
+  assert.match(cleanUri, /^prefix \[binary data URI withheld \(\d+ chars\) — pass a file path or native image instead\] suffix$/);
+
+  const rawB64 = `header\n${'B'.repeat(2500)}==\nfooter`;
+  const cleanRaw = sanitizeToolText(rawB64);
+  assert.match(cleanRaw, /^header\n\[large base64 payload withheld \(\d+ chars\)\]\nfooter$/);
+
+  const formatted = formatResultContent([{ type: 'text', text: dataUri }]);
+  assert.equal(formatted.length, 1);
+  assert.match(formatted[0].text, /binary data URI withheld/);
+});
+
+test('buildAcpPromptParts attaches native base64 images and degrades gracefully', async () => {
+  const pngBytes = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  const msgs = [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Look at this' },
+        { type: 'image', attachment: { attachmentId: 'att_1', mediaType: 'image/png', width: 100, height: 100, bytes: 16 } },
+        { type: 'image', offloaded: true, attachment: { attachmentId: 'att_offloaded', mediaType: 'image/png', width: 100, height: 100, bytes: 16 } },
+        { type: 'image', attachment: { attachmentId: 'att_missing', mediaType: 'image/png', width: 100, height: 100, bytes: 16 } },
+      ],
+    },
+  ];
+  const attachments = {
+    async readImageRequest(ref) {
+      if (ref.attachmentId === 'att_missing') throw Error('not found');
+      return { data: pngBytes, mediaType: 'image/png' };
+    },
+  };
+  const parts = await buildAcpPromptParts('prompt body', msgs, { attachments, supportsImage: true });
+  assert.equal(parts.length, 2);
+  assert.deepEqual(parts[0], { type: 'text', text: 'prompt body' });
+  assert.deepEqual(parts[1], {
+    type: 'image',
+    data: pngBytes.toString('base64'),
+    mimeType: 'image/png',
+  });
+});
+
+test('createStatusTracker records init, tier, usage_update, and turn usage', () => {
+  const tracker = createStatusTracker();
+  tracker.recordInit({
+    agentInfo: { version: '1.5.16' },
+    agentCapabilities: { promptCapabilities: { image: true, audio: false, embeddedContext: true } },
+  });
+  tracker.recordSessionCreated({
+    _meta: { antigravity: { tier: { name: 'Google AI Ultra', id: 'g1-ultra-tier' } } },
+    models: { availableModels: [{ modelId: 'm1' }, { modelId: 'm2' }] },
+  });
+  tracker.recordUsageUpdate('sess-1', { sessionUpdate: 'usage_update', used: 25000, size: 100000 });
+  tracker.recordTurnUsage('sess-1', 'gemini-4-hydrogen-medium', {
+    inputTokens: 100,
+    outputTokens: 50,
+    cacheReadTokens: 200,
+    totalTokens: 350,
+  });
+
+  const snap = tracker.snapshot('sess-1');
+  assert.equal(snap.ok, true);
+  assert.equal(snap.cliVersion, '1.5.16');
+  assert.deepEqual(snap.tier, { name: 'Google AI Ultra', id: 'g1-ultra-tier' });
+  assert.equal(snap.availableModelCount, 2);
+  assert.deepEqual(snap.context, { used: 25000, size: 100000, percent: 25 });
+  assert.equal(snap.sessionUsage.turns, 1);
+  assert.equal(snap.sessionUsage.totalTokens, 350);
+  assert.equal(snap.totals.totalTokens, 350);
+  assert.equal(snap.quotaBucketsAvailable, false);
+});

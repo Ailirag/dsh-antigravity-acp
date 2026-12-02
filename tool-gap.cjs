@@ -7,8 +7,26 @@ const MAX_BATCH = 16;
 const MAX_STAGED = 16;
 const MAX_ARG_BYTES = 512 * 1024;
 const MAX_RESULT_BYTES = 256 * 1024;
+const MIN_DATA_URI_BASE64_LEN = 256;
+const MIN_RAW_BASE64_LEN = 2000;
+
+const DATA_URI_BASE64_RE = new RegExp(
+  `data:(?:image|audio|video|application\\/(?:octet-stream|pdf))[^;,\\s]{0,64};base64,[A-Za-z0-9+/=\\r\\n]{${MIN_DATA_URI_BASE64_LEN},}`,
+  'gi'
+);
+const RAW_BASE64_RE = new RegExp(
+  `(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/]{${MIN_RAW_BASE64_LEN},}={0,2}(?![A-Za-z0-9+/_-])`,
+  'g'
+);
 
 const unavailable = () => ({ isError: true, content: [{ type: 'text', text: 'Tool unavailable in this DSH step' }] });
+
+function sanitizeToolText(text) {
+  if (typeof text !== 'string' || !text) return '';
+  return text
+    .replace(DATA_URI_BASE64_RE, m => `[binary data URI withheld (${m.length} chars) — pass a file path or native image instead]`)
+    .replace(RAW_BASE64_RE, m => `[large base64 payload withheld (${m.length} chars)]`);
+}
 
 function truncateUtf8(text, maxBytes) {
   const total = Buffer.byteLength(text, 'utf8');
@@ -27,12 +45,13 @@ function formatResultContent(blocks) {
   for (const x of raw) {
     if (!x || typeof x !== 'object') continue;
     if (x.type === 'text' && typeof x.text === 'string') {
-      if (x.text.length > 0) items.push({ type: 'text', text: x.text });
+      const clean = sanitizeToolText(x.text);
+      if (clean.length > 0) items.push({ type: 'text', text: clean });
     } else if (x.type === 'image') {
-      const name = x.attachment?.name || x.attachment?.id || 'image';
+      const name = x.attachment?.name || x.attachment?.attachmentId || x.attachment?.id || 'image';
       items.push({ type: 'text', text: `[image: ${name}]` });
     } else if (x.type === 'file') {
-      const name = x.attachment?.name || x.attachment?.id || 'file';
+      const name = x.attachment?.name || x.attachment?.attachmentId || x.attachment?.id || 'file';
       items.push({ type: 'text', text: `[file: ${name}]` });
     } else {
       items.push({ type: 'text', text: `[${String(x.type || 'content')}]` });
@@ -221,4 +240,12 @@ function createToolGap({ signal, advertised, emit, emitBatch, batchMs = DEFAULT_
   };
 }
 
-module.exports = { createToolGap, MAX_ARG_BYTES, MAX_RESULT_BYTES, MAX_BATCH, MAX_STAGED };
+module.exports = {
+  createToolGap,
+  sanitizeToolText,
+  formatResultContent,
+  MAX_ARG_BYTES,
+  MAX_RESULT_BYTES,
+  MAX_BATCH,
+  MAX_STAGED,
+};

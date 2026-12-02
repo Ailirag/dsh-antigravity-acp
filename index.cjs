@@ -8,6 +8,7 @@ const { connect } = require('./acp.cjs');
 const { openMcp } = require('./mcp.cjs');
 const { createToolGap } = require('./tool-gap.cjs');
 const { createSessionBindings } = require('./session-bindings.cjs');
+const { createStatusTracker } = require('./quota.cjs');
 
 const verifiedExeStats = new Map();
 
@@ -98,8 +99,14 @@ const MAX_BYTES = 1048576;
 const MAX_RECONSTRUCTION_CHARS = 96000;
 const WARM_IDLE_MS = 10 * 60 * 1000;
 const MAX_PERMISSIONS_PER_TURN = 256;
+const MAX_IMAGES_PER_PROMPT = 4;
+const MAX_IMAGE_TOTAL_BYTES = 8 * 1024 * 1024;
+const MAX_IMAGE_LONG_EDGE = 1600;
+const MAX_IMAGE_REQUEST_BYTES = 4 * 1024 * 1024;
+const STATUS_ROUTE = '/api/antigravity-acp/status';
 
 const defaultPermitted = [
+  'antigravity_status',
   'read', 'read_image', 'glob', 'grep', 'write', 'edit', 'str_replace_editor',
   'pwsh', 'bash', 'job_list', 'job_output', 'job_kill',
   'working_directory', 'load_workspace_dependencies',
@@ -127,23 +134,90 @@ const info = (provider, id) => {
   const label = selected.thoughtLevel
     ? `${native?.name ?? selected.model} · ${levelMap[selected.thoughtLevel]} · ACP`
     : `${native?.name ?? selected.model} · ACP`;
+  const contextWindow = native?.contextWindow ?? 128000;
   return {
     provider,
     id,
     name: label,
-    inputModalities: ['text'],
-    contextWindow: native?.contextWindow ?? 128000,
+    inputModalities: ['text', 'image'],
+    contextWindow,
+    context: { contextWindow },
     systemPromptUpdate: 'in-history',
   };
 };
 
+function computeImageTarget(image) {
+  const w = Number(image?.width);
+  const h = Number(image?.height);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    return { width: 1024, height: 1024, maxBytes: MAX_IMAGE_REQUEST_BYTES };
+  }
+  const longEdge = Math.max(w, h);
+  if (longEdge <= MAX_IMAGE_LONG_EDGE) {
+    return { width: Math.round(w), height: Math.round(h), maxBytes: MAX_IMAGE_REQUEST_BYTES };
+  }
+  const scale = MAX_IMAGE_LONG_EDGE / longEdge;
+  return {
+    width: Math.max(1, Math.round(w * scale)),
+    height: Math.max(1, Math.round(h * scale)),
+    maxBytes: MAX_IMAGE_REQUEST_BYTES,
+  };
+}
+
 function blockText(b) {
   if (!b || typeof b !== 'object') return '';
   if (b.type === 'text' && typeof b.text === 'string') return b.text;
-  if (b.type === 'image') return `[image: ${b.attachment?.name || b.attachment?.id || 'image'}]`;
-  if (b.type === 'file') return `[file: ${b.attachment?.name || b.attachment?.id || 'file'}]`;
+  if (b.type === 'image') return `[image: ${b.attachment?.name || b.attachment?.attachmentId || b.attachment?.id || 'image'}]`;
+  if (b.type === 'file') return `[file: ${b.attachment?.name || b.attachment?.attachmentId || b.attachment?.id || 'file'}]`;
   if (b.type === 'tool-call') return `[tool-call: ${b.name}(${typeof b.arguments === 'string' ? b.arguments.slice(0, 500) : ''})]`;
   return '';
+}
+
+async function buildAcpPromptParts(promptText, sourceMessages, opts = {}) {
+  const parts = [{ type: 'text', text: promptText }];
+  const { attachments, targetFn, signal, supportsImage = true } = opts;
+  if (!supportsImage || !attachments || !Array.isArray(sourceMessages) || sourceMessages.length === 0) {
+    return parts;
+  }
+
+  const refs = [];
+  for (const msg of sourceMessages) {
+    const blocks = Array.isArray(msg?.content) ? msg.content : [];
+    for (const b of blocks) {
+      if (b?.type === 'image' && !b.offloaded && b.attachment) {
+        refs.push(b.attachment);
+      }
+    }
+  }
+  const selected = refs.slice(-MAX_IMAGES_PER_PROMPT);
+  if (selected.length === 0) return parts;
+
+  let totalBytes = 0;
+  for (const ref of selected) {
+    if (signal?.aborted) break;
+    try {
+      let loaded;
+      if (typeof attachments.readImageRequest === 'function') {
+        const target = targetFn ? targetFn(ref) : computeImageTarget(ref);
+        loaded = await attachments.readImageRequest(ref, target, signal);
+      } else if (typeof attachments.readImage === 'function') {
+        loaded = await attachments.readImage(ref, signal);
+      }
+      const bytes = loaded?.data;
+      if (!bytes || typeof bytes.byteLength !== 'number' || bytes.byteLength === 0) continue;
+      if (totalBytes + bytes.byteLength > MAX_IMAGE_TOTAL_BYTES) continue;
+      totalBytes += bytes.byteLength;
+      const mimeType = loaded?.mediaType || loaded?.ref?.mediaType || ref?.mediaType || 'image/png';
+      parts.push({
+        type: 'image',
+        data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
+        mimeType,
+      });
+    } catch {
+      // Leave text placeholder in promptText; never fail the whole turn on unreadable attachment
+    }
+  }
+  return parts;
 }
 
 function textOf(message) {
@@ -514,6 +588,70 @@ function apply(ctx, config) {
   const accepted = new WeakMap();
   const candidates = new WeakMap();
 
+  const statusTracker = createStatusTracker({
+    resolveExe: () => exe,
+    verifyExe: signal => verify(exe, expectedSha256, signal),
+    cwdFallback: os.tmpdir(),
+  });
+
+  const statusTool = Object.freeze({
+    name: 'antigravity_status',
+    description: 'Inspect local Antigravity CLI status, subscription tier, capabilities, live context window fill, and session token usage.',
+    parameters: {
+      type: 'object',
+      properties: {
+        refresh: { type: 'boolean', description: 'Force a fresh ACP initialize/session probe instead of using cached metadata.' },
+      },
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      const snap = await statusTracker.probe({
+        refresh: Boolean(args?.refresh),
+        signal: exec?.signal,
+        sessionId: exec?.agent?.session?.id,
+      });
+      return JSON.stringify(snap, null, 2);
+    },
+  });
+  const releaseStatusTool = ctx.tools.register(statusTool, { when: ({ modelSelection }) => modelSelection?.provider === PROVIDER });
+  ctx.effect(() => releaseStatusTool);
+
+  if (typeof ctx.inject === 'function') {
+    try {
+      ctx.inject(['webServer', 'connection'], subCtx => {
+        if (!subCtx.webServer || !subCtx.connection) return;
+        subCtx.effect(() => subCtx.webServer.register({
+          kind: 'exact',
+          path: STATUS_ROUTE,
+          handler: async (req, res) => {
+            const rejection = subCtx.connection.requestRejection(req);
+            if (rejection !== undefined) {
+              res.statusCode = rejection;
+              res.end();
+              return;
+            }
+            let sessionId;
+            let refresh = false;
+            try {
+              const url = new URL(req.url || STATUS_ROUTE, 'http://localhost');
+              sessionId = url.searchParams.get('sessionId') || undefined;
+              refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+            } catch {}
+            const current = statusTracker.snapshot(sessionId);
+            const payload = (refresh || !current.ok)
+              ? await statusTracker.probe({ refresh, sessionId })
+              : current;
+            res.statusCode = 200;
+            res.setHeader('content-type', 'application/json; charset=utf-8');
+            res.setHeader('cache-control', 'no-store');
+            res.end(JSON.stringify(payload));
+          },
+        }));
+      });
+    } catch {}
+  }
+
   const closeWarm = async sessionId => {
     const warm = warmBindings.get(sessionId);
     if (!warm) return;
@@ -595,7 +733,7 @@ function apply(ctx, config) {
         await verify(exe, expectedSha256, signal);
         signal.throwIfAborted();
         wire = connect(exe, cwd, {
-          onPermission() { return { outcome: 'cancelled' }; },
+          onPermission() { return undefined; },
           onUpdate(p) {
             if (!sid || p?.sessionId !== sid || signal.aborted) return;
             const u = p.update;
@@ -610,7 +748,10 @@ function apply(ctx, config) {
         });
         const init = await wire.rpc('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
         if (init?.protocolVersion !== 1) throw Error('Antigravity ACP protocol mismatch');
+        statusTracker.recordInit(init);
+        const supportsImage = init?.agentCapabilities?.promptCapabilities?.image !== false;
         const created = await wire.rpc('session/new', { cwd, mcpServers: [] });
+        statusTracker.recordSessionCreated(created);
         sid = created?.sessionId;
         if (typeof sid !== 'string' || !sid) throw Error('Antigravity ACP session missing');
         const opts = await applyModelSelection(wire.rpc, sid, created.configOptions, modelConfig(options.model));
@@ -621,9 +762,22 @@ function apply(ctx, config) {
           ? recoveryPrompt(options.messages)
           : (committedCount === 1 ? currentPrompt(options.messages) : '');
         const fullPrompt = composePrompt(sys, promptText);
-        const r = await wire.prompt({ sessionId: sid, prompt: [{ type: 'text', text: fullPrompt }] }, signal);
+        const promptParts = await buildAcpPromptParts(
+          fullPrompt,
+          (options.messages ?? []).filter(isHumanUser),
+          {
+            attachments: ctx.get?.('attachments'),
+            targetFn: ref => computeImageTarget(ref),
+            signal,
+            supportsImage,
+          }
+        );
+        const r = await wire.prompt({ sessionId: sid, prompt: promptParts }, signal);
         const usage = usageFromPrompt(r);
-        if (usage) push({ kind: 'usage', usage });
+        if (usage) {
+          statusTracker.recordTurnUsage(undefined, options.model, usage);
+          push({ kind: 'usage', usage });
+        }
         terminal = finishPrompt(r.stopReason, hasVisible, false);
       } catch (e) {
         terminal = signal.aborted ? fail('Antigravity ACP cancelled', 'aborted', 'ABORTED') : fail(e.message);
@@ -674,6 +828,12 @@ function apply(ctx, config) {
     providerInfo(id) { return { id, name: 'Antigravity ACP' }; },
     providerRetryPolicy() {
       return { mode: 'normal', maxRetries: 1, retryableCodes: ['EMPTY_RESPONSE', 'TRANSPORT'], initialDelayMs: 500, maxDelayMs: 1500, jitterRatio: 0.1 };
+    },
+    imageRequestPricing(_provider, _model) {
+      return undefined;
+    },
+    imageRequestTarget(_provider, _model, image) {
+      return computeImageTarget(image);
     },
     listModels(provider) {
       return Promise.resolve(models.map(id => ({ ...info(provider, id), badge: { text: { en: 'Preview', ru: 'Тест' }, tone: 'warning' } })));
@@ -830,6 +990,8 @@ function apply(ctx, config) {
           } else if (u?.sessionUpdate === 'agent_thought_chunk' && typeof u.content?.text === 'string' && u.content.text) {
             if (u.content.text.trim()) hasVisible = true;
             push({ kind: 'reasoning', text: u.content.text });
+          } else if (u?.sessionUpdate === 'usage_update') {
+            statusTracker.recordUsageUpdate(session.id, u);
           }
         };
         const onPermission = params => {
@@ -951,6 +1113,8 @@ function apply(ctx, config) {
                 clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
               });
               if (init?.protocolVersion !== 1) throw Error('Antigravity ACP protocol mismatch');
+              statusTracker.recordInit(init);
+              newWarm.supportsImage = init?.agentCapabilities?.promptCapabilities?.image !== false;
               const resumeCap = init?.agentCapabilities?.sessionCapabilities?.resume ?? init?.agentCapabilities?.sessionCapabilities?.load_session;
               if (!resumeCap) throw Error('Antigravity ACP does not advertise session/resume');
 
@@ -978,6 +1142,7 @@ function apply(ctx, config) {
 
               if (!sid) {
                 const s = await wire.rpc('session/new', { cwd: projectCwd, mcpServers });
+                statusTracker.recordSessionCreated(s);
                 sid = s?.sessionId;
                 configOptions = s?.configOptions ?? [];
                 if (typeof sid !== 'string' || !sid) throw Error('Antigravity ACP session missing');
@@ -1002,6 +1167,7 @@ function apply(ctx, config) {
 
             // Detect history compaction/rewind or external model-switch delta.
             let promptBody = incrementalPrompt;
+            let imageSourceMessages = [committed[latestUserIdx]];
             let needRecovery = Boolean(warm.recoveredThisTurn);
             warm.recoveredThisTurn = false;
 
@@ -1013,6 +1179,7 @@ function apply(ctx, config) {
                 needRecovery = true;
                 const mcpServers = mcp ? [mcp.declaration] : [];
                 const s = await wire.rpc('session/new', { cwd: projectCwd, mcpServers });
+                statusTracker.recordSessionCreated(s);
                 sid = s?.sessionId;
                 warm.sid = sid;
                 warm.configOptions = s?.configOptions ?? warm.configOptions;
@@ -1036,12 +1203,14 @@ function apply(ctx, config) {
                 }
                 if (unseenStart < latestUserIdx) {
                   promptBody = deltaPrompt(committed.slice(unseenStart, latestUserIdx), incrementalPrompt);
+                  imageSourceMessages = [...committed.slice(unseenStart, latestUserIdx), committed[latestUserIdx]];
                 }
               }
             }
 
             if (needRecovery) {
               promptBody = recoveryPrompt(options.messages);
+              imageSourceMessages = committed.filter(isHumanUser);
               warm.contextState = undefined;
             }
 
@@ -1060,12 +1229,22 @@ function apply(ctx, config) {
               throw Error('Antigravity ACP text exceeds the local 1 MiB limit; compact the session');
             }
 
+            const promptParts = await buildAcpPromptParts(prompt, imageSourceMessages, {
+              attachments: ctx.get?.('attachments'),
+              targetFn: ref => adapter.imageRequestTarget(PROVIDER, options.model, ref),
+              signal,
+              supportsImage: warm.supportsImage !== false,
+            });
+
             promptStarted = true;
-            const r = await wire.prompt({ sessionId: sid, prompt: [{ type: 'text', text: prompt }] }, signal);
+            const r = await wire.prompt({ sessionId: sid, prompt: promptParts }, signal);
             try { state.releaseWatchdog(); } catch {}
             state.releaseWatchdog = () => {};
             const usage = usageFromPrompt(r);
-            if (usage) push({ kind: 'usage', usage });
+            if (usage) {
+              statusTracker.recordTurnUsage(session.id, options.model, usage);
+              push({ kind: 'usage', usage });
+            }
 
             candidates.set(session, {
               turn: state.turn,
@@ -1084,6 +1263,7 @@ function apply(ctx, config) {
               await bindings.remove(session.id).catch(() => {});
             }
             const isAbort = signal.aborted || e.kind === 'aborted';
+            if (!isAbort) statusTracker.recordError(e);
             terminal = isAbort
               ? fail('Antigravity ACP cancelled', 'aborted', 'ABORTED')
               : fail(e.message, 'error', e.kind === 'auth' ? 'INVALID_CREDENTIAL' : 'AGY_ACP');
@@ -1131,6 +1311,8 @@ module.exports = {
   composePrompt,
   usageFromPrompt,
   isPermittedMcpTitle,
+  computeImageTarget,
+  buildAcpPromptParts,
   models,
   info,
 };

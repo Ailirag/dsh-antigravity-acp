@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -92,7 +92,7 @@ test('supports large args (>32KiB), empty output, image placeholders, and trunca
   // Image + oversized text result
   const pRes = gap.invoke('read', { path: 'img' }, where.signal);
   await new Promise(r => setTimeout(r, 20));
-  const hugeText = 'z'.repeat(MAX_RESULT_BYTES + 5000);
+  const hugeText = 'line-of-text\n'.repeat(Math.ceil((MAX_RESULT_BYTES + 5000) / 13));
   assert.equal(gap.deliver([tool(batches[1][0].id, [{ type: 'image', attachment: { name: 'pic.png' } }, { type: 'text', text: hugeText }])]), true);
   const res = await pRes;
   assert.equal(res.isError, undefined);
@@ -116,4 +116,3 @@ test('request and turn cancellation settle pending callbacks cleanly', async () 
   assert.equal((await next).isError, true);
   assert.equal((await gap.invoke('read_acp_fixture', {}, new AbortController().signal)).isError, true);
 });
-
