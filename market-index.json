@@ -1,0 +1,83 @@
+{
+  "format": 1,
+  "title": {
+    "en": "Ailirag DSH Plugins",
+    "ru": "Плагины DSH (Ailirag)",
+    "zh": "Ailirag DSH 插件源"
+  },
+  "description": {
+    "en": "Community plugins for DeepSeek Harness by Ailirag.",
+    "ru": "Плагины сообщества для DeepSeek Harness от Ailirag.",
+    "zh": "Ailirag 维护的 DeepSeek Harness 社区插件索引。"
+  },
+  "metadata": {
+    "categories": {
+      "providers": {
+        "title": {
+          "en": "Model Providers",
+          "ru": "Провайдеры моделей",
+          "zh": "模型提供方"
+        }
+      }
+    },
+    "labels": {
+      "acp": {
+        "title": {
+          "en": "ACP",
+          "ru": "ACP",
+          "zh": "ACP"
+        }
+      }
+    },
+    "sortKeys": {}
+  },
+  "plugins": [
+    {
+      "name": "dsh-antigravity-acp",
+      "title": {
+        "en": "Antigravity ACP",
+        "ru": "Antigravity ACP",
+        "zh": "Antigravity ACP"
+      },
+      "description": {
+        "en": "Native Antigravity CLI (ACP) model provider with DSH AgentLoop MCP tool bridge.",
+        "ru": "Нативный провайдер Antigravity CLI (ACP) с мостом инструментов через DSH AgentLoop MCP.",
+        "zh": "通过官方 Antigravity CLI (ACP) 接入并由 DSH AgentLoop MCP 桥接工具的模型提供方。"
+      },
+      "icon": "./icon.svg",
+      "author": "Ailirag",
+      "homepage": "https://github.com/Ailirag/dsh-antigravity-acp#readme",
+      "repository": {
+        "url": "https://github.com/Ailirag/dsh-antigravity-acp"
+      },
+      "metadata": {
+        "category": "providers",
+        "keywords": [
+          "deepseek-harness",
+          "antigravity",
+          "acp",
+          "mcp",
+          "llm-provider"
+        ],
+        "labels": [
+          "acp"
+        ],
+        "sortKeys": {}
+      },
+      "versions": [
+        {
+          "version": "1.0.0",
+          "publishTimestamp": 1796193647,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Ailirag/dsh-antigravity-acp",
+            "commit": "01c14dbca21e3e47b0d7237d89a8da547c017b94"
+          },
+          "engines": {
+            "dsh": ">=0.2.1"
+          }
+        }
+      ]
+    }
+  ]
+}
