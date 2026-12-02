@@ -1,87 +1,95 @@
 {
-    "format":  1,
-    "title":  {
-                  "en":  "Ailirag DSH Plugins",
-                  "ru":  "РџР»Р°РіРёРЅС‹ DSH (Ailirag)",
-                  "zh":  "Ailirag DSH жЏ’д»¶жєђ"
-              },
-    "description":  {
-                        "en":  "Community plugins for DeepSeek Harness by Ailirag.",
-                        "ru":  "РџР»Р°РіРёРЅС‹ СЃРѕРѕР±С‰РµСЃС‚РІР° РґР»СЏ DeepSeek Harness РѕС‚ Ailirag.",
-                        "zh":  "Ailirag з»ґжЉ¤зљ„ DeepSeek Harness з¤ѕеЊєжЏ’д»¶зґўеј•гЂ‚"
-                    },
-    "metadata":  {
-                     "categories":  {
-                                        "providers":  {
-                                                          "title":  {
-                                                                        "en":  "Model Providers",
-                                                                        "ru":  "РџСЂРѕРІР°Р№РґРµСЂС‹ РјРѕРґРµР»РµР№",
-                                                                        "zh":  "жЁЎећ‹жЏђдѕ›ж–№"
-                                                                    }
-                                                      }
-                                    },
-                     "labels":  {
-                                    "acp":  {
-                                                "title":  {
-                                                              "en":  "ACP",
-                                                              "ru":  "ACP",
-                                                              "zh":  "ACP"
-                                                          }
-                                            }
-                                },
-                     "sortKeys":  {
-
-                                  }
-                 },
-    "plugins":  [
-                    {
-                        "name":  "@ailirag/dsh-antigravity-acp",
-                        "title":  {
-                                      "en":  "Antigravity ACP",
-                                      "ru":  "Antigravity ACP",
-                                      "zh":  "Antigravity ACP"
-                                  },
-                        "description":  {
-                                            "en":  "Native Antigravity CLI (ACP) model provider with DSH AgentLoop MCP tool bridge.",
-                                            "ru":  "РќР°С‚РёРІРЅС‹Р№ РїСЂРѕРІР°Р№РґРµСЂ Antigravity CLI (ACP) СЃ РјРѕСЃС‚РѕРј РёРЅСЃС‚СЂСѓРјРµРЅС‚РѕРІ С‡РµСЂРµР· DSH AgentLoop MCP.",
-                                            "zh":  "йЂљиї‡е®ж–№ Antigravity CLI (ACP) жЋҐе…Ґе№¶з”± DSH AgentLoop MCP жЎҐжЋҐе·Ґе…·зљ„жЁЎећ‹жЏђдѕ›ж–№гЂ‚"
-                                        },
-                        "icon":  "./icon.svg",
-                        "author":  "Ailirag",
-                        "homepage":  "https://github.com/Ailirag/dsh-antigravity-acp#readme",
-                        "repository":  {
-                                           "url":  "https://github.com/Ailirag/dsh-antigravity-acp"
-                                       },
-                        "metadata":  {
-                                         "category":  "providers",
-                                         "keywords":  [
-                                                          "deepseek-harness",
-                                                          "antigravity",
-                                                          "acp",
-                                                          "mcp",
-                                                          "llm-provider"
-                                                      ],
-                                         "labels":  [
-                                                        "acp"
-                                                    ],
-                                         "sortKeys":  {
-
-                                                      }
-                                     },
-                        "versions":  [
-                                         {
-                                             "version":  "1.0.1",
-                                             "publishTimestamp":  1796205597,
-                                             "source":  {
-                                                            "type":  "git",
-                                                            "url":  "https://github.com/Ailirag/dsh-antigravity-acp",
-                                                            "commit":  "0130dd0901b3c6132db97f977a5ecbf0d7916457"
-                                                        },
-                                             "engines":  {
-                                                             "dsh":  "\u003e=0.2.1"
-                                                         }
-                                         }
-                                     ]
-                    }
-                ]
+  "format": 1,
+  "title": {
+    "en": "Ailirag DSH Plugins",
+    "ru": "РџР»Р°РіРёРЅС‹ DSH (Ailirag)",
+    "zh": "Ailirag DSH жЏ’д»¶жєђ"
+  },
+  "description": {
+    "en": "Community plugins for DeepSeek Harness by Ailirag.",
+    "ru": "РџР»Р°РіРёРЅС‹ СЃРѕРѕР±С‰РµСЃС‚РІР° РґР»СЏ DeepSeek Harness РѕС‚ Ailirag.",
+    "zh": "Ailirag з»ґжЉ¤зљ„ DeepSeek Harness з¤ѕеЊєжЏ’д»¶зґўеј•гЂ‚"
+  },
+  "metadata": {
+    "categories": {
+      "providers": {
+        "title": {
+          "en": "Model Providers",
+          "ru": "РџСЂРѕРІР°Р№РґРµСЂС‹ РјРѕРґРµР»РµР№",
+          "zh": "жЁЎећ‹жЏђдѕ›ж–№"
+        }
+      }
+    },
+    "labels": {
+      "acp": {
+        "title": {
+          "en": "ACP",
+          "ru": "ACP",
+          "zh": "ACP"
+        }
+      }
+    },
+    "sortKeys": {}
+  },
+  "plugins": [
+    {
+      "name": "@ailirag/dsh-antigravity-acp",
+      "title": {
+        "en": "Antigravity ACP",
+        "ru": "Antigravity ACP",
+        "zh": "Antigravity ACP"
+      },
+      "description": {
+        "en": "Native Antigravity CLI (ACP) model provider with DSH AgentLoop MCP tool bridge.",
+        "ru": "РќР°С‚РёРІРЅС‹Р№ РїСЂРѕРІР°Р№РґРµСЂ Antigravity CLI (ACP) СЃ РјРѕСЃС‚РѕРј РёРЅСЃС‚СЂСѓРјРµРЅС‚РѕРІ С‡РµСЂРµР· DSH AgentLoop MCP.",
+        "zh": "йЂљиї‡е®ж–№ Antigravity CLI (ACP) жЋҐе…Ґе№¶з”± DSH AgentLoop MCP жЎҐжЋҐе·Ґе…·зљ„жЁЎећ‹жЏђдѕ›ж–№гЂ‚"
+      },
+      "icon": "./icon.svg",
+      "author": "Ailirag",
+      "homepage": "https://github.com/Ailirag/dsh-antigravity-acp#readme",
+      "repository": {
+        "url": "https://github.com/Ailirag/dsh-antigravity-acp"
+      },
+      "metadata": {
+        "category": "providers",
+        "keywords": [
+          "deepseek-harness",
+          "antigravity",
+          "acp",
+          "mcp",
+          "llm-provider"
+        ],
+        "labels": [
+          "acp"
+        ],
+        "sortKeys": {}
+      },
+      "versions": [
+        {
+          "version": "1.1.0",
+          "publishTimestamp": 1796218043,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Ailirag/dsh-antigravity-acp",
+            "commit": "15f22e114fe03f298a82e5329482ce1862a8e361"
+          },
+          "engines": {
+            "dsh": ">=0.2.1"
+          }
+        },
+        {
+          "version": "1.0.1",
+          "publishTimestamp": 1796205597,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Ailirag/dsh-antigravity-acp",
+            "commit": "0130dd0901b3c6132db97f977a5ecbf0d7916457"
+          },
+          "engines": {
+            "dsh": ">=0.2.1"
+          }
+        }
+      ]
+    }
+  ]
 }
