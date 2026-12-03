@@ -745,7 +745,6 @@ function apply(ctx, config) {
               if (u.content.text.trim()) hasVisible = true;
               push({ kind: 'text', text: u.content.text });
             } else if (u?.sessionUpdate === 'agent_thought_chunk' && typeof u.content?.text === 'string' && u.content.text) {
-              if (u.content.text.trim()) hasVisible = true;
               push({ kind: 'reasoning', text: u.content.text });
             }
           },
@@ -863,6 +862,7 @@ function apply(ctx, config) {
         if (options.signal === existing.turnSignal && options.model === existing.model && existing.gap?.deliver(options.messages)) {
           try { existing.releaseWatchdog(); } catch {}
           existing.releaseWatchdog = () => {};
+          existing.resetVisible();
           existing.gap.flushStaged();
           yield* existing.consume();
           return;
@@ -889,6 +889,7 @@ function apply(ctx, config) {
         turn: session.snapshotEvents().findLast(e => e.type === 'turn/start')?.data?.turn,
         gap: undefined,
         releaseWatchdog: () => {},
+        resetVisible() { hasVisible = false; },
         async *consume() {
           let handed = false;
           let block = -1;
@@ -992,7 +993,6 @@ function apply(ctx, config) {
             if (u.content.text.trim()) hasVisible = true;
             push({ kind: 'text', text: u.content.text });
           } else if (u?.sessionUpdate === 'agent_thought_chunk' && typeof u.content?.text === 'string' && u.content.text) {
-            if (u.content.text.trim()) hasVisible = true;
             push({ kind: 'reasoning', text: u.content.text });
           } else if (u?.sessionUpdate === 'usage_update') {
             statusTracker.recordUsageUpdate(session.id, u);
