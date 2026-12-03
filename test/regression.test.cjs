@@ -161,7 +161,9 @@ test('openMcp retains >180 tools and prioritizes core DSH tools (read/write) ahe
   );
   const mcp = await openMcp({ descriptors, invoke: async () => ({ content: [] }) });
   try {
-    assert.equal(mcp.toolCount, 202);
+    assert.equal(mcp.tools.length, 202);
+    assert.equal(mcp.tools[0].name, 'read');
+    assert.equal(mcp.tools[1].name, 'write');
     assert.equal(mcp.omitted.length, 0);
   } finally {
     await mcp.close();
