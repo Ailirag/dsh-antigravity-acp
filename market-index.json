@@ -66,6 +66,18 @@
       },
       "versions": [
         {
+          "version": "1.1.2",
+          "publishTimestamp": 1796296709,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Ailirag/dsh-antigravity-acp",
+            "commit": "a235b8a68ff906a0a054ddf3cfe53a076685c52b"
+          },
+          "engines": {
+            "dsh": ">=0.2.1"
+          }
+        },
+        {
           "version": "1.1.1",
           "publishTimestamp": 1796219391,
           "source": {
