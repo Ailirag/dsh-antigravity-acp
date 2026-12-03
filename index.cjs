@@ -508,6 +508,26 @@ function finishPrompt(stopReason, hasVisible, projectEnabled) {
   return fail(`Antigravity ACP stopped without a complete answer (${String(stopReason || 'unknown')})`);
 }
 
+function createTurnVisibility() {
+  let hasVisibleText = false;
+  return {
+    noteUpdate(update) {
+      if (update?.sessionUpdate === 'agent_message_chunk' && typeof update.content?.text === 'string' && update.content.text.trim()) {
+        hasVisibleText = true;
+      }
+    },
+    resetForNextStep() {
+      hasVisibleText = false;
+    },
+    get hasVisible() {
+      return hasVisibleText;
+    },
+    finish(stopReason, projectEnabled) {
+      return finishPrompt(stopReason, hasVisibleText, projectEnabled);
+    },
+  };
+}
+
 function usageFromPrompt(response) {
   const std = response?.usage;
   const tokens = response?._meta?.quota?.token_count;
@@ -729,7 +749,8 @@ function apply(ctx, config) {
     let wire;
     let sid;
     const queue = [];
-    let wake, done = false, terminal, hasVisible = false;
+    let wake, done = false, terminal;
+    const visibility = createTurnVisibility();
     const push = x => { queue.push(x); wake?.(); wake = undefined; };
     const task = (async () => {
       try {
@@ -741,8 +762,8 @@ function apply(ctx, config) {
           onUpdate(p) {
             if (!sid || p?.sessionId !== sid || signal.aborted) return;
             const u = p.update;
+            visibility.noteUpdate(u);
             if (u?.sessionUpdate === 'agent_message_chunk' && typeof u.content?.text === 'string' && u.content.text) {
-              if (u.content.text.trim()) hasVisible = true;
               push({ kind: 'text', text: u.content.text });
             } else if (u?.sessionUpdate === 'agent_thought_chunk' && typeof u.content?.text === 'string' && u.content.text) {
               push({ kind: 'reasoning', text: u.content.text });
@@ -781,7 +802,7 @@ function apply(ctx, config) {
           statusTracker.recordTurnUsage(undefined, options.model, usage);
           push({ kind: 'usage', usage });
         }
-        terminal = finishPrompt(r.stopReason, hasVisible, false);
+        terminal = visibility.finish(r.stopReason, false);
       } catch (e) {
         terminal = signal.aborted ? fail('Antigravity ACP cancelled', 'aborted', 'ABORTED') : fail(e.message);
       } finally {
@@ -878,7 +899,8 @@ function apply(ctx, config) {
       const projectCwd = session?.header?.cwd;
 
       const queue = [];
-      let wake, done = false, terminal, hasVisible = false, turnSucceeded = false, closed;
+      let wake, done = false, terminal, turnSucceeded = false, closed;
+      const visibility = createTurnVisibility();
       let warm, wire, mcp, sid, task;
       const push = x => { queue.push(x); wake?.(); wake = undefined; };
 
@@ -889,7 +911,7 @@ function apply(ctx, config) {
         turn: session.snapshotEvents().findLast(e => e.type === 'turn/start')?.data?.turn,
         gap: undefined,
         releaseWatchdog: () => {},
-        resetVisible() { hasVisible = false; },
+        resetVisible() { visibility.resetForNextStep(); },
         async *consume() {
           let handed = false;
           let block = -1;
@@ -989,8 +1011,8 @@ function apply(ctx, config) {
         const onUpdate = p => {
           if (!sid || p?.sessionId !== sid || signal.aborted) return;
           const u = p.update;
+          visibility.noteUpdate(u);
           if (u?.sessionUpdate === 'agent_message_chunk' && typeof u.content?.text === 'string' && u.content.text) {
-            if (u.content.text.trim()) hasVisible = true;
             push({ kind: 'text', text: u.content.text });
           } else if (u?.sessionUpdate === 'agent_thought_chunk' && typeof u.content?.text === 'string' && u.content.text) {
             push({ kind: 'reasoning', text: u.content.text });
@@ -1256,7 +1278,7 @@ function apply(ctx, config) {
               cwd: projectCwd,
               contextState: ctxUpdate.nextState,
             });
-            terminal = finishPrompt(r.stopReason, hasVisible, projectEnabled);
+            terminal = visibility.finish(r.stopReason, projectEnabled);
             turnSucceeded = terminal?.reason?.kind === 'stop' || terminal?.reason?.kind === 'max-tokens';
           } catch (e) {
             try { state.releaseWatchdog(); } catch {}
@@ -1305,6 +1327,7 @@ module.exports = {
   apply,
   resolveExecutable,
   finishPrompt,
+  createTurnVisibility,
   currentPrompt,
   recoveryPrompt,
   deltaPrompt,
