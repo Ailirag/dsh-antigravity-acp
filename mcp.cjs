@@ -9,7 +9,7 @@ const { projectToolSchema } = require('./schema.cjs');
 const HOST = '127.0.0.1';
 const TOKEN_ENV = 'DSH_ACP_MCP_TOKEN';
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
-const MAX_TOOLS = 64;
+const MAX_TOOLS = 128;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function resolveNodeExecutable() {

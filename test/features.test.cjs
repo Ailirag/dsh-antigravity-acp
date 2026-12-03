@@ -11,6 +11,7 @@ const { sanitizeToolText, formatResultContent } = require('../tool-gap.cjs');
 const { createStatusTracker } = require('../quota.cjs');
 const {
   info,
+  createToolFilter,
   computeImageTarget,
   buildAcpPromptParts,
 } = require('../index.cjs');
@@ -211,4 +212,26 @@ test('createStatusTracker.probe passes (exe, signal) to verifyExe without treati
   assert.equal(seenSignal, ac.signal);
   assert.equal(res.ok, false);
   assert.match(res.reason, /stop-after-verify/);
+});
+
+test('createToolFilter forwards all DSH tools by default and honors permittedTools/blockedTools', () => {
+  const defaultFilter = createToolFilter();
+  assert.equal(defaultFilter('read'), true);
+  assert.equal(defaultFilter('gt_onec_docs'), true);
+  assert.equal(defaultFilter('mcp__onec-lite__search'), true);
+  assert.equal(defaultFilter(''), false);
+
+  const withBlocked = createToolFilter({ blockedTools: ['secret_admin_tool'] });
+  assert.equal(withBlocked('gt_onec_docs'), true);
+  assert.equal(withBlocked('secret_admin_tool'), false);
+
+  const strict = createToolFilter({
+    permittedTools: ['read', 'write'],
+    extraPermittedTools: ['gt_onec_docs'],
+    blockedTools: ['write'],
+  });
+  assert.equal(strict('read'), true);
+  assert.equal(strict('gt_onec_docs'), true);
+  assert.equal(strict('write'), false);
+  assert.equal(strict('bash'), false);
 });

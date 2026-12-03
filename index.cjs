@@ -105,13 +105,23 @@ const MAX_IMAGE_LONG_EDGE = 1600;
 const MAX_IMAGE_REQUEST_BYTES = 4 * 1024 * 1024;
 const STATUS_ROUTE = '/api/antigravity-acp/status';
 
-const defaultPermitted = [
-  'antigravity_status',
-  'read', 'read_image', 'glob', 'grep', 'write', 'edit', 'str_replace_editor',
-  'pwsh', 'bash', 'job_list', 'job_output', 'job_kill',
-  'working_directory', 'load_workspace_dependencies',
-  'todo_write', 'ask_user_question', 'present', 'skill',
-];
+function createToolFilter(config) {
+  const blocked = new Set(
+    Array.isArray(config?.blockedTools)
+      ? config.blockedTools.filter(x => typeof x === 'string' && x)
+      : []
+  );
+  if (Array.isArray(config?.permittedTools)) {
+    const allowed = new Set(config.permittedTools.filter(x => typeof x === 'string' && x));
+    if (Array.isArray(config?.extraPermittedTools)) {
+      for (const name of config.extraPermittedTools) {
+        if (typeof name === 'string' && name) allowed.add(name);
+      }
+    }
+    return name => typeof name === 'string' && name.length > 0 && allowed.has(name) && !blocked.has(name);
+  }
+  return name => typeof name === 'string' && name.length > 0 && !blocked.has(name);
+}
 
 const calls = new WeakMap();
 
@@ -571,16 +581,7 @@ function apply(ctx, config) {
   const expectedSha256 = typeof config?.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(config.sha256.trim())
     ? config.sha256.trim().toLowerCase()
     : undefined;
-  const allowedTools = new Set(
-    Array.isArray(config?.permittedTools)
-      ? config.permittedTools.filter(x => typeof x === 'string' && x)
-      : defaultPermitted
-  );
-  if (Array.isArray(config?.extraPermittedTools)) {
-    for (const name of config.extraPermittedTools) {
-      if (typeof name === 'string' && name) allowedTools.add(name);
-    }
-  }
+  const isToolAllowed = createToolFilter(config);
   const active = new WeakMap();
   const warmBindings = new Map();
   const bindingFile = Object.prototype.hasOwnProperty.call(config ?? {}, 'bindingStore') ? config.bindingStore : undefined;
@@ -970,7 +971,7 @@ function apply(ctx, config) {
           throw Error('Antigravity ACP requires an absolute current DSH project cwd');
         }
         const incrementalPrompt = currentPrompt(options.messages);
-        const declarations = (options.tools ?? []).filter(t => allowedTools.has(t.name));
+        const declarations = (options.tools ?? []).filter(t => isToolAllowed(t.name));
         const descriptors = declarations.map(t => ({
           name: t.name,
           description: t.description ?? t.name,
@@ -1311,6 +1312,7 @@ module.exports = {
   composePrompt,
   usageFromPrompt,
   isPermittedMcpTitle,
+  createToolFilter,
   computeImageTarget,
   buildAcpPromptParts,
   models,
