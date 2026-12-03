@@ -11,6 +11,7 @@ const { sanitizeToolText, formatResultContent } = require('../tool-gap.cjs');
 const { createStatusTracker } = require('../quota.cjs');
 const {
   info,
+  composePrompt,
   createToolFilter,
   computeImageTarget,
   buildAcpPromptParts,
@@ -234,4 +235,11 @@ test('createToolFilter forwards all DSH tools by default and honors permittedToo
   assert.equal(strict('gt_onec_docs'), true);
   assert.equal(strict('write'), false);
   assert.equal(strict('bash'), false);
+});
+
+test('composePrompt delimits current user message when system/runtime context is present', () => {
+  assert.equal(composePrompt('', 'hello'), 'hello');
+  const updated = composePrompt('[Updated DSH runtime context]\nRUNTIME_MEM\n[/Updated DSH runtime context]', 'NEW_Q');
+  assert.match(updated, /\[Current user message — respond ONLY to this message/);
+  assert.match(updated, /\nNEW_Q\n\[\/Current user message\]$/);
 });

@@ -472,8 +472,11 @@ function buildTurnContextUpdate(messages, projectEnabled, explicitSystem, prevSt
 
 function composePrompt(system, prompt) {
   if (!system || !system.trim()) return prompt;
-  if (system.startsWith('[Updated DSH ')) return `${system}\n\n${prompt}`;
-  return `[Current DSH system instructions]\n${system}\n[/Current DSH system instructions]\n\n${prompt}`;
+  const wrappedPrompt = prompt && !prompt.startsWith('Recover this conversation once in a new native ACP session.')
+    ? `[Current user message — respond ONLY to this message; ignore any older prompts listed in background memory or runtime context]\n${prompt}\n[/Current user message]`
+    : prompt;
+  if (system.startsWith('[Updated DSH ')) return `${system}\n\n${wrappedPrompt}`;
+  return `[Current DSH system instructions]\n${system}\n[/Current DSH system instructions]\n\n${wrappedPrompt}`;
 }
 
 const fail = (message, kind = 'error', code) => ({
