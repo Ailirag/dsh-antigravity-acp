@@ -1008,6 +1008,7 @@ function apply(ctx, config) {
         const projectEnabled = ['project_read_text', 'read', 'glob', 'grep'].some(name => advertised.has(name));
 
         let permissionCount = 0;
+        let lastDeniedTool = null;
         const onUpdate = p => {
           if (!sid || p?.sessionId !== sid || signal.aborted) return;
           const u = p.update;
@@ -1032,6 +1033,9 @@ function apply(ctx, config) {
           ) {
             permissionCount++;
             return { outcome: 'selected', optionId: once.optionId };
+          }
+          if (typeof params?.toolCall?.title === 'string' && params.toolCall.title.trim()) {
+            lastDeniedTool = params.toolCall.title.trim();
           }
           return undefined;
         };
@@ -1246,8 +1250,8 @@ function apply(ctx, config) {
             const explicitSys = [
               options.system,
               advertised.has('project_read_text')
-                ? 'For project inspection, first call project_list, then project_read_text. Native ACP file tools stay disabled.'
-                : 'Use the DSH MCP tools for project operations. Native ACP filesystem and terminal tools stay disabled.',
+                ? 'For project inspection, first call project_list, then project_read_text. Never invoke native ACP file or shell tools (they are disabled and will abort the turn).'
+                : 'Use only the exposed DSH MCP tools (mcp_dsh_tools_*) for project operations. Never invoke native ACP filesystem or shell tools (they are rejected and will abort the turn).',
             ].filter(Boolean).join('\n\n');
             const ctxUpdate = buildTurnContextUpdate(options.messages, projectEnabled, explicitSys, warm.contextState, isFreshForContext);
             const prompt = composePrompt(ctxUpdate.systemBlock, promptBody);
@@ -1279,6 +1283,13 @@ function apply(ctx, config) {
               contextState: ctxUpdate.nextState,
             });
             terminal = visibility.finish(r.stopReason, projectEnabled);
+            if (terminal?.reason?.failure?.code === 'EMPTY_RESPONSE' && lastDeniedTool) {
+              terminal = fail(
+                `Antigravity ended the turn without a visible answer after native tool "${lastDeniedTool}" was rejected; use DSH MCP tools instead.`,
+                'error',
+                'EMPTY_RESPONSE'
+              );
+            }
             turnSucceeded = terminal?.reason?.kind === 'stop' || terminal?.reason?.kind === 'max-tokens';
           } catch (e) {
             try { state.releaseWatchdog(); } catch {}

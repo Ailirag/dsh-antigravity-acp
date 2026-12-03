@@ -9,7 +9,12 @@ const { projectToolSchema } = require('./schema.cjs');
 const HOST = '127.0.0.1';
 const TOKEN_ENV = 'DSH_ACP_MCP_TOKEN';
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
-const MAX_TOOLS = 128;
+const MAX_TOOLS = 512;
+const CORE_TOOL_PRIORITY = new Set([
+  'read', 'write', 'edit', 'str_replace_editor', 'glob', 'grep', 'pwsh', 'bash',
+  'read_image', 'working_directory', 'skill', 'todo_write', 'ask_user_question',
+  'present', 'job_list', 'job_output', 'job_kill', 'antigravity_status',
+]);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function resolveNodeExecutable() {
@@ -34,7 +39,11 @@ async function openMcp({ descriptors, invoke, signal }) {
   const names = new Set();
   const tools = [];
   const omitted = [];
-  for (const descriptor of descriptors) {
+  const ordered = [
+    ...descriptors.filter(d => CORE_TOOL_PRIORITY.has(d?.name)),
+    ...descriptors.filter(d => !CORE_TOOL_PRIORITY.has(d?.name)),
+  ];
+  for (const descriptor of ordered) {
     const { name, title, description, inputSchema, outputSchema, annotations } = descriptor ?? {};
     if (typeof name !== 'string' || !name || names.has(name)) {
       omitted.push({ name: String(name ?? ''), reason: 'duplicate or invalid name' });

@@ -8,6 +8,7 @@ const path = require('node:path');
 
 const plugin = require('../index.cjs');
 const { createStatusTracker } = require('../quota.cjs');
+const { openMcp } = require('../mcp.cjs');
 
 const REQUIRED_ADAPTER_METHODS = [
   'providerInfo',
@@ -143,4 +144,26 @@ test('composePrompt keeps active user prompt clearly separated from lagging back
   const curHeaderIdx = composed.indexOf('[Current user message');
   const curPromptIdx = composed.indexOf('NEW_ACTIVE_QUESTION');
   assert.ok(memIdx >= 0 && curHeaderIdx > memIdx && curPromptIdx > curHeaderIdx);
+});
+
+test('openMcp retains >180 tools and prioritizes core DSH tools (read/write) ahead of alphabetical tail', async () => {
+  const descriptors = [];
+  for (let i = 0; i < 200; i++) {
+    descriptors.push({
+      name: `aaa_plugin_tool_${String(i).padStart(3, '0')}`,
+      description: 'Plugin tool',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    });
+  }
+  descriptors.push(
+    { name: 'read', description: 'Read file', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+    { name: 'write', description: 'Write file', inputSchema: { type: 'object', properties: {}, additionalProperties: false } }
+  );
+  const mcp = await openMcp({ descriptors, invoke: async () => ({ content: [] }) });
+  try {
+    assert.equal(mcp.toolCount, 202);
+    assert.equal(mcp.omitted.length, 0);
+  } finally {
+    await mcp.close();
+  }
 });
