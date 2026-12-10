@@ -351,8 +351,12 @@ test('normalizeSha256 and verify fail closed on invalid pins, verify hashes, and
   }
 });
 
-test('market-index.json is clean UTF-8 without BOM, valid JSON, and has genuine RU/ZH strings with zero mojibake', () => {
+test('market-index.json is clean UTF-8 without BOM, valid JSON, and has genuine RU/ZH strings with zero mojibake', t => {
   const indexPath = path.join(__dirname, '..', 'market-index.json');
+  if (!fs.existsSync(indexPath)) {
+    t.skip('market-index.json is not present in mirrored bundle layout');
+    return;
+  }
   const rawBytes = fs.readFileSync(indexPath);
   assert.equal(
     rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf,
