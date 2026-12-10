@@ -8,7 +8,7 @@ const path = require('node:path');
 
 const plugin = require('../index.cjs');
 const { createStatusTracker } = require('../quota.cjs');
-const { openMcp } = require('../mcp.cjs');
+const { openMcp, DEFAULT_MAX_DIRECT_TOOLS, SEARCH_TOOL_NAME, CALL_TOOL_NAME } = require('../mcp.cjs');
 
 const REQUIRED_ADAPTER_METHODS = [
   'providerInfo',
@@ -75,9 +75,126 @@ test('registered adapter implements full LlmAdapter contract without throwing', 
     const resolved = await adapter.resolveModel('antigravity-acp', 'gemini-4-hydrogen-medium');
     assert.equal(resolved.context?.contextWindow, 1048576);
     assert.ok(resolved.inputModalities?.includes('image'));
+
+    const listed = await adapter.listModels('antigravity-acp');
+    assert.ok(listed.length > 0);
+    assert.equal('badge' in listed[0], false, 'listModels must not emit unused badge metadata');
   } finally {
     stub.dispose();
   }
+});
+
+test('apply() fails closed synchronously on invalid config.sha256 or invalid config.exe', () => {
+  for (const badSha of ['', '   ', 'deadbeef', 'z'.repeat(64), null, 123, {}]) {
+    const stub = createStubCtx();
+    assert.throws(
+      () => plugin.apply(stub.ctx, { sha256: badSha, bindingStore: null }),
+      /64-character hex string/
+    );
+  }
+  for (const badExe of [123, null, {}, 'relative/agy']) {
+    const stub = createStubCtx();
+    assert.throws(
+      () => plugin.apply(stub.ctx, { exe: badExe, bindingStore: null }),
+      /must be (?:a string|absolute)/
+    );
+  }
+});
+
+test('apply() boots lazily when agy is missing and reports actionable error on status probe and stream', async () => {
+  const saved = {
+    PATH: process.env.PATH,
+    Path: process.env.Path,
+    AGY_ACP_EXE: process.env.AGY_ACP_EXE,
+    DSH_ACP_EXE: process.env.DSH_ACP_EXE,
+    LOCALAPPDATA: process.env.LOCALAPPDATA,
+    HOME: process.env.HOME,
+  };
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-empty-env-'));
+  const stub = createStubCtx();
+  try {
+    process.env.PATH = emptyDir;
+    process.env.Path = emptyDir;
+    delete process.env.AGY_ACP_EXE;
+    delete process.env.DSH_ACP_EXE;
+    process.env.LOCALAPPDATA = emptyDir;
+    process.env.HOME = emptyDir;
+
+    // Must NOT throw synchronously during apply() even when agy is not installed!
+    plugin.apply(stub.ctx, { bindingStore: null });
+    const adapter = stub.getAdapter();
+    const statusTool = stub.getTool('antigravity_status');
+    assert.ok(adapter, 'adapter should register lazily without agy installed');
+    assert.ok(statusTool, 'antigravity_status tool should register lazily without agy installed');
+
+    const statusJson = JSON.parse(await statusTool.execute({ refresh: true }, {}));
+    assert.equal(statusJson.ok, false);
+    assert.match(statusJson.reason, /Antigravity CLI \(agy\) not found/);
+
+    const chunks = [];
+    for await (const chunk of adapter.stream({
+      model: 'gemini-4-hydrogen-medium',
+      messages: [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] }],
+    })) {
+      chunks.push(chunk);
+    }
+    const last = chunks.at(-1);
+    assert.equal(last.type, 'finish');
+    assert.equal(last.reason.kind, 'error');
+    assert.match(last.reason.failure.message, /Antigravity CLI \(agy\) not found/);
+  } finally {
+    stub.dispose();
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+  }
+});
+
+test('/api/antigravity-acp/status registers via connection.fetch.register with no-store and forwards sessionId/signal', async () => {
+  const stub = createStubCtx();
+  let registeredRoute;
+  let disposedRoute = false;
+  stub.ctx.inject = (deps, cb) => {
+    if (deps.includes('connection')) {
+      cb({
+        effect(fn) {
+          stub.ctx.effect(fn);
+        },
+        connection: {
+          fetch: {
+            register(route) {
+              registeredRoute = route;
+              return () => { disposedRoute = true; };
+            },
+          },
+        },
+      });
+    }
+  };
+  plugin.apply(stub.ctx, { exe: process.execPath, bindingStore: null });
+  try {
+    assert.ok(registeredRoute, 'status route must be registered via connection.fetch.register');
+    assert.equal(registeredRoute.path, '/api/antigravity-acp/status');
+    assert.deepEqual(registeredRoute.methods, ['GET']);
+    assert.equal(registeredRoute.requestBody, 'buffered');
+
+    const ac = new AbortController();
+    ac.abort();
+    const res = await registeredRoute.fetch({
+      url: 'http://localhost/api/antigravity-acp/status?sessionId=sess-42',
+      signal: ac.signal,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    const body = await res.json();
+    assert.equal(typeof body, 'object');
+    assert.equal(body.quotaBucketsAvailable, false);
+  } finally {
+    stub.dispose();
+  }
+  assert.equal(disposedRoute, true, 'status fetch route disposer should run on plugin cleanup');
 });
 
 test('createTurnVisibility ignores reasoning-only chunks and resets across tool-call steps', () => {
@@ -146,25 +263,65 @@ test('composePrompt keeps active user prompt clearly separated from lagging back
   assert.ok(memIdx >= 0 && curHeaderIdx > memIdx && curPromptIdx > curHeaderIdx);
 });
 
-test('openMcp retains >180 tools and prioritizes core DSH tools (read/write) ahead of alphabetical tail', async () => {
+test('openMcp prioritizes core and direct plugin tools within direct cap and routes overflow via search/call', async () => {
   const descriptors = [];
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 120; i++) {
     descriptors.push({
-      name: `aaa_plugin_tool_${String(i).padStart(3, '0')}`,
-      description: 'Plugin tool',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      name: `mcp__ext__tool_${String(i).padStart(3, '0')}`,
+      description: `External MCP tool ${i} for payroll search`,
+      inputSchema: { type: 'object', properties: { q: { type: 'string' } }, additionalProperties: false },
     });
   }
   descriptors.push(
+    { name: 'custom_docs_tool', description: 'Custom docs', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+    { name: 'pwsh', description: 'PowerShell', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
     { name: 'read', description: 'Read file', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
     { name: 'write', description: 'Write file', inputSchema: { type: 'object', properties: {}, additionalProperties: false } }
   );
-  const mcp = await openMcp({ descriptors, invoke: async () => ({ content: [] }) });
+
+  const invoked = [];
+  const mcp = await openMcp({
+    descriptors,
+    invoke: async (name, args) => {
+      invoked.push({ name, args });
+      return { content: [{ type: 'text', text: `EXECUTED_${name}_${args.q || ''}` }] };
+    },
+  });
   try {
-    assert.equal(mcp.tools.length, 202);
-    assert.equal(mcp.tools[0].name, 'read');
-    assert.equal(mcp.tools[1].name, 'write');
+    assert.equal(DEFAULT_MAX_DIRECT_TOOLS, 64);
+    assert.equal(mcp.tools.length, DEFAULT_MAX_DIRECT_TOOLS);
+    const directNames = mcp.tools.map(t => t.name);
+    // Core tools (tier 0) and direct plugin tools (tier 1) must be exposed directly
+    assert.ok(directNames.includes('pwsh'));
+    assert.ok(directNames.includes('read'));
+    assert.ok(directNames.includes('write'));
+    assert.ok(directNames.includes('custom_docs_tool'));
+    assert.ok(directNames.includes(SEARCH_TOOL_NAME));
+    assert.ok(directNames.includes(CALL_TOOL_NAME));
+    assert.equal(mcp.deferredCount, 124 - (DEFAULT_MAX_DIRECT_TOOLS - 2));
     assert.equal(mcp.omitted.length, 0);
+
+    // Exercise live loopback HTTP router: search + call a deferred tool
+    const port = Number(mcp.declaration.args[1]);
+    const token = mcp.declaration.env.find(e => e.name === 'DSH_ACP_MCP_TOKEN').value;
+    const post = async body => {
+      const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+
+    const targetDeferred = mcp.deferredNames[0];
+    const searchRes = await post({ op: 'call', name: SEARCH_TOOL_NAME, args: { query: targetDeferred } });
+    const parsedSearch = JSON.parse(searchRes.content[0].text);
+    assert.ok(parsedSearch.tools.some(t => t.name === targetDeferred));
+
+    const callRes = await post({ op: 'call', name: CALL_TOOL_NAME, args: { name: targetDeferred, arguments: { q: 'sample' } } });
+    assert.equal(callRes.content[0].text, `EXECUTED_${targetDeferred}_sample`);
+    assert.deepEqual(invoked, [{ name: targetDeferred, args: { q: 'sample' } }]);
   } finally {
     await mcp.close();
   }

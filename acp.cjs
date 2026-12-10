@@ -14,9 +14,7 @@ const DEFAULT_PROMPT_WORK_IDLE_MS = 1_800_000;
 function resolvePermissionOutcome(params, outcome) {
   if (outcome && typeof outcome === 'object') return outcome;
   const options = Array.isArray(params?.options) ? params.options : [];
-  const reject =
-    options.find(o => o?.kind === 'reject_once' && typeof o?.optionId === 'string' && o.optionId) ??
-    options.find(o => typeof o?.kind === 'string' && o.kind.startsWith('reject') && typeof o?.optionId === 'string' && o.optionId);
+  const reject = options.find(o => o?.kind === 'reject_once' && typeof o?.optionId === 'string' && o.optionId);
   if (reject) return { outcome: 'selected', optionId: reject.optionId };
   return { outcome: 'cancelled' };
 }
@@ -42,7 +40,10 @@ function connect(exe, cwd, handlers = {}, options = {}) {
     'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'USERPROFILE', 'APPDATA',
     'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'PROGRAMDATA',
     'USERNAME', 'OS', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'PATH',
-    'SSL_CERT_FILE', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
+    'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
+    'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR', 'LANG', 'LC_ALL',
+    'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS',
+    'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
   ]);
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([k, v]) => allowedEnv.has(k.toUpperCase()) && v !== undefined)
@@ -71,6 +72,9 @@ function connect(exe, cwd, handlers = {}, options = {}) {
 
   let resolveExit;
   const exited = new Promise(resolve => { resolveExit = resolve; });
+  let processEnded = false;
+  let resolveProcessEnd;
+  const processEnd = new Promise(resolve => { resolveProcessEnd = resolve; });
 
   const finishProcess = (code, sig, extra) => {
     if (settled) return;
@@ -93,25 +97,50 @@ function connect(exe, cwd, handlers = {}, options = {}) {
   p.stderr?.on('data', chunk => {
     stderrTail = redact((stderrTail + chunk).slice(-STDERR_LIMIT));
   });
-  p.once('error', err => finishProcess(null, null, `spawn failed: ${err.message}`));
-  p.once('close', (code, sig) => finishProcess(code, sig));
+  p.once('error', err => {
+    processEnded = true;
+    resolveProcessEnd();
+    finishProcess(null, null, `spawn failed: ${err.message}`);
+  });
+  p.once('close', (code, sig) => {
+    processEnded = true;
+    resolveProcessEnd();
+    finishProcess(code, sig);
+  });
   p.stdin.on('error', err => {
     if (!settled) {
       failure ??= Error(`Antigravity ACP stdin error: ${err.message}`);
+      finishProcess(null, null, `stdin error: ${err.message}`);
+      void close().catch(() => {});
     }
   });
 
   const write = frame => {
-    if (!failure && !settled && p.stdin.writable) {
+    if (failure || settled) return;
+    if (!p.stdin.writable) {
+      failure ??= Error('Antigravity ACP stdin is not writable');
+      finishProcess(null, null, 'stdin is not writable');
+      void close().catch(() => {});
+      return;
+    }
+    try {
       p.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
+    } catch (err) {
+      failure ??= Error(`Antigravity ACP stdin error: ${err.message}`);
+      finishProcess(null, null, `stdin error: ${err.message}`);
+      void close().catch(() => {});
     }
   };
 
   p.stdout.setEncoding('utf8');
   p.stdout.on('data', s => {
+    if (settled) return;
     buf += s;
-    if (buf.length > maxFrameBytes) {
+    if (Buffer.byteLength(buf, 'utf8') > maxFrameBytes) {
+      buf = '';
       failure ??= Error('Antigravity ACP stdout frame exceeded maximum buffer');
+      try { p.stdout.destroy(); } catch {}
+      finishProcess(null, null, 'stdout frame exceeded maximum buffer');
       void close();
       return;
     }
@@ -178,23 +207,44 @@ function connect(exe, cwd, handlers = {}, options = {}) {
     }
   });
 
-  function rpc(method, params, timeoutMs) {
+  function rpc(method, params, timeoutMs, signal) {
     const deadline = timeoutMs ?? (method === 'initialize' ? initTimeoutMs : operationTimeoutMs);
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        const err = Error(`Antigravity ACP ${method} cancelled`);
+        err.kind = 'aborted';
+        return reject(err);
+      }
       if (failure) return reject(failure);
       if (settled) return reject(Error('Antigravity ACP process already exited'));
       const id = ++next;
       let timer;
-      const cleanup = () => { if (timer) clearTimeout(timer); };
+      let onAbort;
+      const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      };
       pending.set(id, {
         method,
         resolve: value => { cleanup(); resolve(value); },
         reject: err => { cleanup(); reject(err); },
       });
+      if (signal) {
+        onAbort = () => {
+          if (!pending.has(id)) return;
+          pending.delete(id);
+          cleanup();
+          const err = Error(`Antigravity ACP ${method} cancelled`);
+          err.kind = 'aborted';
+          reject(err);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
       if (Number.isFinite(deadline) && deadline > 0) {
         timer = setTimeout(() => {
           if (!pending.has(id)) return;
           pending.delete(id);
+          cleanup();
           const err = Error(`Antigravity ACP ${method} timed out after ${deadline}ms`);
           err.kind = 'timeout';
           reject(err);
@@ -312,18 +362,24 @@ function connect(exe, cwd, handlers = {}, options = {}) {
         p.stdin.end();
       } catch {}
       const timedOut = await Promise.race([
-        exited.then(() => false),
+        processEnd.then(() => false),
         delay(1200, true, { ref: false }),
       ]);
-      if (timedOut && !settled) {
+      if (timedOut && !processEnded) {
         if (process.platform === 'win32' && p.pid) {
           try {
-            spawn('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-          } catch {}
+            const killer = spawn('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+            killer.on('error', () => {
+              try { p.kill('SIGKILL'); } catch {}
+            });
+            killer.unref?.();
+          } catch {
+            try { p.kill('SIGKILL'); } catch {}
+          }
         } else {
           try { p.kill('SIGKILL'); } catch {}
         }
-        await Promise.race([exited, delay(1500, true, { ref: false })]);
+        await Promise.race([processEnd, delay(1500, true, { ref: false })]);
       }
       if (!settled) {
         try { p.stdout?.destroy(); } catch {}

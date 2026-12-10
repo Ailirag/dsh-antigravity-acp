@@ -15,6 +15,8 @@ const {
   createToolFilter,
   computeImageTarget,
   buildAcpPromptParts,
+  isPermittedMcpTitle,
+  classifyErrorCode,
 } = require('../index.cjs');
 
 test('resolveModel metadata includes context.contextWindow and image modality', () => {
@@ -43,7 +45,7 @@ test('computeImageTarget preserves small images and scales oversized images', ()
   });
 });
 
-test('resolvePermissionOutcome prefers reject_once, then reject*, then cancelled', () => {
+test('resolvePermissionOutcome prefers reject_once, never selects reject_always, else cancelled', () => {
   assert.deepEqual(
     resolvePermissionOutcome(
       { options: [{ kind: 'allow_once', optionId: 'a1' }, { kind: 'reject_always', optionId: 'ra' }, { kind: 'reject_once', optionId: 'ro' }] },
@@ -56,7 +58,7 @@ test('resolvePermissionOutcome prefers reject_once, then reject*, then cancelled
       { options: [{ kind: 'allow_once', optionId: 'a1' }, { kind: 'reject_always', optionId: 'ra' }] },
       undefined
     ),
-    { outcome: 'selected', optionId: 'ra' }
+    { outcome: 'cancelled' }
   );
   assert.deepEqual(
     resolvePermissionOutcome({ options: [{ kind: 'allow_once', optionId: 'a1' }] }, undefined),
@@ -128,7 +130,8 @@ test('sanitizeToolText strips huge data URIs and raw base64 blobs without touchi
   const cleanUri = sanitizeToolText(dataUri);
   assert.match(cleanUri, /^prefix \[binary data URI withheld \(\d+ chars\) — pass a file path or native image instead\] suffix$/);
 
-  const rawB64 = `header\n${'B'.repeat(2500)}==\nfooter`;
+  const realisticB64 = Buffer.from(Array.from({ length: 1800 }, (_, i) => (i * 37 + 13) & 0xff)).toString('base64');
+  const rawB64 = `header\n${realisticB64}\nfooter`;
   const cleanRaw = sanitizeToolText(rawB64);
   assert.match(cleanRaw, /^header\n\[large base64 payload withheld \(\d+ chars\)\]\nfooter$/);
 
@@ -218,28 +221,81 @@ test('createStatusTracker.probe passes (exe, signal) to verifyExe without treati
 test('createToolFilter forwards all DSH tools by default and honors permittedTools/blockedTools', () => {
   const defaultFilter = createToolFilter();
   assert.equal(defaultFilter('read'), true);
-  assert.equal(defaultFilter('gt_onec_docs'), true);
-  assert.equal(defaultFilter('mcp__onec-lite__search'), true);
+  assert.equal(defaultFilter('custom_docs_search'), true);
+  assert.equal(defaultFilter('mcp__docs-lite__search'), true);
   assert.equal(defaultFilter(''), false);
 
   const withBlocked = createToolFilter({ blockedTools: ['secret_admin_tool'] });
-  assert.equal(withBlocked('gt_onec_docs'), true);
+  assert.equal(withBlocked('custom_docs_search'), true);
   assert.equal(withBlocked('secret_admin_tool'), false);
 
   const strict = createToolFilter({
     permittedTools: ['read', 'write'],
-    extraPermittedTools: ['gt_onec_docs'],
+    extraPermittedTools: ['custom_docs_search'],
     blockedTools: ['write'],
   });
   assert.equal(strict('read'), true);
-  assert.equal(strict('gt_onec_docs'), true);
+  assert.equal(strict('custom_docs_search'), true);
   assert.equal(strict('write'), false);
   assert.equal(strict('bash'), false);
 });
 
 test('composePrompt delimits current user message when system/runtime context is present', () => {
   assert.equal(composePrompt('', 'hello'), 'hello');
-  const updated = composePrompt('[Updated DSH runtime context]\nRUNTIME_MEM\n[/Updated DSH runtime context]', 'NEW_Q');
+  const updated = composePrompt('[Updated DSH runtime context]\nTASK MEMORY\n[/Updated DSH runtime context]', 'NEW_Q');
   assert.match(updated, /\[Current user message — respond ONLY to this message/);
   assert.match(updated, /\nNEW_Q\n\[\/Current user message\]$/);
+});
+
+test('isPermittedMcpTitle blocks prefix spoofing, shell chaining, and foreign MCP servers', () => {
+  const allowed = new Set(['read', 'write']);
+  assert.equal(isPermittedMcpTitle('Run mcp_dsh_tools_read', allowed), true);
+  assert.equal(isPermittedMcpTitle('mcp_dsh_tools_read', allowed), true);
+  assert.equal(isPermittedMcpTitle('Run mcp_dsh_tools_read (a.txt)', allowed), true);
+  assert.equal(isPermittedMcpTitle('mcp_dsh_tools_read (a.txt)', allowed), true);
+
+  // Prefix spoofing / command chaining must be rejected
+  assert.equal(isPermittedMcpTitle('Run mcp_dsh_tools_read && whoami', allowed), false);
+  assert.equal(isPermittedMcpTitle('mcp_dsh_tools_read && whoami', allowed), false);
+  assert.equal(isPermittedMcpTitle('Run mcp_dsh_tools_read foo', allowed), false);
+  assert.equal(isPermittedMcpTitle('Run mcp_dsh_tools_read (a.txt) && whoami', allowed), false);
+  assert.equal(isPermittedMcpTitle('Run mcp_dsh_tools_read (a.txt) && (whoami)', allowed), false);
+  assert.equal(isPermittedMcpTitle('Run mcp_dsh_tools_read\nwhoami', allowed), false);
+  assert.equal(isPermittedMcpTitle({ toolCall: { kind: 'execute', title: 'Run mcp_dsh_tools_read && whoami' } }, allowed), false);
+  assert.equal(isPermittedMcpTitle({ toolCall: { kind: 'execute', title: 'Run mcp_dsh_tools_read (whoami)' } }, allowed), false);
+  assert.equal(isPermittedMcpTitle({ toolCall: { kind: 'execute', name: 'mcp_dsh_tools_read', title: 'Run mcp_dsh_tools_read' } }, allowed), false);
+  assert.equal(isPermittedMcpTitle({ toolCall: { kind: 'edit', title: 'Edit a.txt' } }, allowed), false);
+  assert.equal(isPermittedMcpTitle({ toolCall: { kind: 'other', name: 'run_command', title: 'Run mcp_dsh_tools_read' } }, allowed), false);
+  assert.equal(isPermittedMcpTitle({ toolCall: { kind: 'other', name: 'mcp_dsh_tools_write', title: 'Run mcp_dsh_tools_read' } }, allowed), false);
+  assert.equal(
+    isPermittedMcpTitle({ toolCall: { kind: 'other', title: 'Run mcp_dsh_tools_read', _meta: { mcpServer: 'other_server' } } }, allowed),
+    false
+  );
+  // Live agy 1.5.16 permission shape
+  assert.equal(
+    isPermittedMcpTitle({ toolCall: { kind: 'other', name: 'mcp_dsh_tools_read', title: 'Run mcp_dsh_tools_read' } }, allowed),
+    true
+  );
+  assert.equal(
+    isPermittedMcpTitle({ toolCall: { kind: 'other', name: 'mcp_dsh_tools_read', title: 'Run mcp_dsh_tools_read (a.txt)' } }, allowed),
+    true
+  );
+  assert.equal(
+    isPermittedMcpTitle({ toolCall: { kind: 'other', title: 'Run mcp_dsh_tools_read (a.txt)' } }, allowed),
+    true
+  );
+  // Tool not in allowed set (e.g. deferred or omitted) must be rejected
+  assert.equal(isPermittedMcpTitle('Run mcp_dsh_tools_deferred_tool', allowed), false);
+});
+
+test('classifyErrorCode maps context overflow, quota, transport, and auth errors accurately', () => {
+  assert.equal(classifyErrorCode(Object.assign(Error('limit'), { code: 'CONTEXT_WINDOW_EXCEEDED' })), 'CONTEXT_WINDOW_EXCEEDED');
+  assert.equal(classifyErrorCode(Error('Antigravity ACP text exceeds the local 1 MiB limit; compact the session')), 'CONTEXT_WINDOW_EXCEEDED');
+  assert.equal(classifyErrorCode(Error('This model maximum context length is 1000000 tokens')), 'CONTEXT_WINDOW_EXCEEDED');
+  assert.equal(classifyErrorCode(Error('Quota exceeded for current billing period')), 'QUOTA');
+  assert.equal(classifyErrorCode(Error('HTTP 429 too many requests / rate limit')), 'QUOTA');
+  assert.equal(classifyErrorCode(Object.assign(Error('timed out'), { kind: 'timeout' })), 'TRANSPORT');
+  assert.equal(classifyErrorCode(Error('Antigravity ACP process ended (code 1)')), 'TRANSPORT');
+  assert.equal(classifyErrorCode(Object.assign(Error('auth'), { kind: 'auth', code: -32000 })), 'INVALID_CREDENTIAL');
+  assert.equal(classifyErrorCode(Error('Something unexpected')), 'AGY_ACP');
 });

@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -20,4 +20,3 @@ test('visible response, max_tokens, and cancellation preserve disposition', () =
   assert.equal(finishPrompt('cancelled', true, true).reason.kind, 'aborted');
   assert.equal(finishPrompt('refusal', false, true).reason.kind, 'error');
 });
-

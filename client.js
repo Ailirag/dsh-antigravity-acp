@@ -55,11 +55,17 @@ window.__ModuleLoader__.load({
     let openCardAnchorRect;
     let openCardTimer;
     let cardCursorWatch;
+    let openCardOwner;
+    let openCardOnClose;
 
-    function closeCard() {
+    function closeCard(owner) {
+      if (owner !== undefined && openCardOwner !== owner) return;
       openCardEl?.remove();
       openCardEl = undefined;
       openCardAnchorRect = undefined;
+      openCardOwner = undefined;
+      const onClose = openCardOnClose;
+      openCardOnClose = undefined;
       if (openCardTimer !== undefined) {
         clearTimeout(openCardTimer);
         openCardTimer = undefined;
@@ -67,6 +73,9 @@ window.__ModuleLoader__.load({
       if (cardCursorWatch !== undefined) {
         document.removeEventListener('mousemove', cardCursorWatch);
         cardCursorWatch = undefined;
+      }
+      if (typeof onClose === 'function') {
+        try { onClose(); } catch {}
       }
     }
 
@@ -89,7 +98,7 @@ window.__ModuleLoader__.load({
       return node;
     }
 
-    function openCard(anchor, build, keyboard = false) {
+    function openCard(anchor, build, { keyboard = false, owner, onClose } = {}) {
       closeCard();
       const card = cardEl('div', 'agyacp_card open');
       build(card);
@@ -102,11 +111,13 @@ window.__ModuleLoader__.load({
       card.style.left = `${left}px`;
       openCardEl = card;
       openCardAnchorRect = rect;
+      openCardOwner = owner;
+      openCardOnClose = onClose;
       if (!keyboard) {
         cardCursorWatch = watchCursor;
         document.addEventListener('mousemove', cardCursorWatch, { passive: true });
       }
-      openCardTimer = setTimeout(closeCard, 12000);
+      openCardTimer = setTimeout(() => closeCard(owner), 12000);
     }
 
     function formatTokens(value) {
@@ -158,38 +169,118 @@ window.__ModuleLoader__.load({
     };
     const LOCALES = ['en', 'ru', 'zh', 'ja', 'es', 'fr', 'de', 'pt'];
 
-    function AntigravityDock({ useProjection, readStatus, t }) {
+    function AntigravityDock({ sessionId, useProjection, readStatus, t }) {
       const selection = useProjection('modelSelection');
       const usage = useProjection('tokenUsage');
+      const sessionMeta = useProjection('sessionMeta');
+      const sessionProj = useProjection('session');
+      const sid =
+        (typeof sessionId === 'string' && sessionId) ||
+        (typeof sessionMeta?.id === 'string' && sessionMeta.id) ||
+        (typeof sessionProj?.id === 'string' && sessionProj.id) ||
+        undefined;
+
+      const tooltipId = typeof React.useId === 'function' ? React.useId() : 'agyacp-status-tooltip';
       const [status, setStatus] = React.useState({ state: 'loading' });
-      const lastReadAt = React.useRef(0);
+      const [cardOpen, setCardOpen] = React.useState(false);
+
+      const mountedRef = React.useRef(true);
+      const lastReadAtRef = React.useRef(0);
+      const inFlightRef = React.useRef(null);
+      const trailingTimerRef = React.useRef(null);
+      const activeSidRef = React.useRef(sid);
+      activeSidRef.current = sid;
+      const prevUsageRef = React.useRef(usage);
 
       const route = selection?.next ?? selection?.lastUsed ?? undefined;
       const active = route?.provider === 'antigravity-acp';
+      const activeRef = React.useRef(active);
+      activeRef.current = active;
 
-      const refresh = React.useCallback((force = false) => {
-        if (!active) return;
-        const now = Date.now();
-        if (!force && now - lastReadAt.current < MIN_REFRESH_MS) return;
-        lastReadAt.current = now;
-        readStatus().then(
-          val => setStatus(val),
-          () => setStatus({ state: 'unavailable' })
+      const cancelPending = React.useCallback(() => {
+        if (inFlightRef.current) {
+          inFlightRef.current.abort();
+          inFlightRef.current = null;
+        }
+        if (trailingTimerRef.current !== null) {
+          clearTimeout(trailingTimerRef.current);
+          trailingTimerRef.current = null;
+        }
+      }, []);
+
+      const executeRead = React.useCallback((targetSid) => {
+        if (!mountedRef.current || !activeRef.current) return;
+        cancelPending();
+        const controller = new AbortController();
+        inFlightRef.current = controller;
+        lastReadAtRef.current = Date.now();
+        readStatus(targetSid, controller.signal).then(
+          val => {
+            if (controller.signal.aborted || !mountedRef.current || activeSidRef.current !== targetSid) return;
+            if (inFlightRef.current === controller) inFlightRef.current = null;
+            if (val !== null && val !== undefined) setStatus(val);
+          },
+          () => {
+            if (controller.signal.aborted || !mountedRef.current || activeSidRef.current !== targetSid) return;
+            if (inFlightRef.current === controller) inFlightRef.current = null;
+            setStatus({ state: 'unavailable', ok: false });
+          }
         );
-      }, [active, readStatus]);
+      }, [cancelPending, readStatus]);
+
+      const scheduleRefresh = React.useCallback((force = false) => {
+        if (!activeRef.current || !mountedRef.current) return;
+        const now = Date.now();
+        const elapsed = now - lastReadAtRef.current;
+        if (force || elapsed >= MIN_REFRESH_MS) {
+          executeRead(activeSidRef.current);
+          return;
+        }
+        if (trailingTimerRef.current === null) {
+          const waitMs = Math.max(50, MIN_REFRESH_MS - elapsed);
+          trailingTimerRef.current = setTimeout(() => {
+            trailingTimerRef.current = null;
+            if (mountedRef.current && activeRef.current) {
+              executeRead(activeSidRef.current);
+            }
+          }, waitMs);
+        }
+      }, [executeRead]);
 
       React.useEffect(() => {
-        if (!active) return undefined;
-        let live = true;
-        const tick = () => { if (live) refresh(false); };
-        tick();
-        const timer = setInterval(tick, REFRESH_MS);
-        return () => { live = false; clearInterval(timer); };
-      }, [active, refresh]);
+        mountedRef.current = true;
+        return () => {
+          mountedRef.current = false;
+          cancelPending();
+          closeCard(tooltipId);
+        };
+      }, [cancelPending, tooltipId]);
 
       React.useEffect(() => {
-        if (active) refresh(false);
-      }, [active, usage, refresh]);
+        if (!active) {
+          cancelPending();
+          closeCard(tooltipId);
+          return undefined;
+        }
+        cancelPending();
+        lastReadAtRef.current = 0;
+        scheduleRefresh(true);
+        const timer = setInterval(() => {
+          scheduleRefresh(false);
+        }, REFRESH_MS);
+        return () => {
+          clearInterval(timer);
+          cancelPending();
+        };
+      }, [active, sid, cancelPending, scheduleRefresh, tooltipId]);
+
+      React.useEffect(() => {
+        if (prevUsageRef.current === usage) return;
+        prevUsageRef.current = usage;
+        if (active) {
+          scheduleRefresh(false);
+        }
+      }, [active, usage, scheduleRefresh]);
 
       if (!active) return null;
 
@@ -202,7 +293,7 @@ window.__ModuleLoader__.load({
 
       const showCard = (event) => {
         openCard(event.currentTarget, (card) => {
-          card.id = 'agyacp-status-tooltip';
+          card.id = tooltipId;
           card.setAttribute('role', 'tooltip');
           const title = status?.tier?.name ? `Antigravity · ${status.tier.name}` : 'Antigravity ACP';
           card.appendChild(cardEl('div', 'agyacp_cardTitle', title));
@@ -234,7 +325,12 @@ window.__ModuleLoader__.load({
             card.appendChild(cardEl('div', 'agyacp_cardFoot', t('errorDetail', { detail: status.reason || status.error })));
           }
           card.appendChild(cardEl('div', 'agyacp_cardFoot', t('note')));
-        }, event.type === 'focus');
+        }, {
+          keyboard: event.type === 'focus',
+          owner: tooltipId,
+          onClose: () => { if (mountedRef.current) setCardOpen(false); },
+        });
+        setCardOpen(true);
       };
 
       const ringPct = ctxPct !== undefined ? Math.max(0, Math.min(100, ctxPct)) : (status?.ok ? 100 : 0);
@@ -245,12 +341,12 @@ window.__ModuleLoader__.load({
           tabIndex: 0,
           role: 'img',
           'aria-label': `${t('label')} ${pillDisplay}`,
-          'aria-describedby': 'agyacp-status-tooltip',
+          ...(cardOpen ? { 'aria-describedby': tooltipId } : {}),
           onMouseEnter: showCard,
-          onMouseLeave: (event) => { if (document.activeElement !== event.currentTarget) closeCard(); },
+          onMouseLeave: (event) => { if (document.activeElement !== event.currentTarget) closeCard(tooltipId); },
           onFocus: showCard,
-          onBlur: closeCard,
-          onKeyDown: (event) => { if (event.key === 'Escape') closeCard(); },
+          onBlur: () => closeCard(tooltipId),
+          onKeyDown: (event) => { if (event.key === 'Escape') closeCard(tooltipId); },
         },
         h('svg', { viewBox: '0 0 16 16', 'aria-hidden': true },
           h('circle', { className: 'agyacp_ringTrack', cx: 8, cy: 8, r: 6, fill: 'none', strokeWidth: 2 }),
@@ -274,13 +370,20 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(LOCALE_NS, dictionaries), 'antigravity acp: dictionaries');
         ctx.effect(() => insertStyles(), 'antigravity acp: styles');
 
-        const readStatus = async () => {
+        const readStatus = async (sessionId, signal) => {
+          const url = typeof sessionId === 'string' && sessionId
+            ? `${STATUS_ROUTE}?sessionId=${encodeURIComponent(sessionId)}`
+            : STATUS_ROUTE;
           try {
-            const response = await fetch(STATUS_ROUTE, { headers: { accept: 'application/json' } });
+            const response = await fetch(url, {
+              headers: { accept: 'application/json' },
+              signal,
+            });
             if (!response.ok) return { state: 'unavailable', ok: false };
             const body = await response.json();
             return { state: 'ready', ...body };
-          } catch {
+          } catch (err) {
+            if (signal?.aborted || err?.name === 'AbortError') return null;
             return { state: 'unavailable', ok: false };
           }
         };

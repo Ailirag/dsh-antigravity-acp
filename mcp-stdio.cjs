@@ -10,6 +10,28 @@ const versions = new Set(['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'
 const denied = { content: [{ type: 'text', text: 'Tool unavailable or denied by the DSH session policy.' }], isError: true };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const MAX_LINE = 4 * 1024 * 1024;
+const ID_PREFIX_LIMIT = 4096;
+
+function extractJsonRpcId(prefix) {
+  if (typeof prefix !== 'string' || !prefix) return undefined;
+  const trimmed = prefix.trimStart();
+  if (!trimmed.startsWith('{')) return undefined;
+  // Restrict extraction to the region before "params" so nested params.id is never confused with request id.
+  const paramsIdx = trimmed.indexOf('"params"');
+  const searchArea = paramsIdx >= 0 ? trimmed.slice(0, paramsIdx) : trimmed;
+  const m = /(?:^|[{,])\s*"id"\s*:\s*(?:(-?\d+)(?=\s*[,}])|"((?:[^"\\]|\\.)*)"(?=\s*[,}]))/.exec(searchArea);
+  if (!m) return undefined;
+  if (m[1] !== undefined) {
+    const num = Number(m[1]);
+    return Number.isSafeInteger(num) ? num : undefined;
+  }
+  try {
+    const str = JSON.parse(`"${m[2]}"`);
+    return typeof str === 'string' ? str : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function request(frame, signal) {
   const body = JSON.stringify(frame);
@@ -43,6 +65,18 @@ function stop() {
   stopped = true;
   for (const controller of active.values()) controller.abort();
   active.clear();
+}
+
+function handleOversizedLine(prefix) {
+  if (stopped) return;
+  const id = extractJsonRpcId(prefix);
+  if (id === undefined || active.has(id)) return;
+  const out = {
+    jsonrpc: '2.0',
+    id,
+    error: { code: -32600, message: 'Request frame exceeds maximum size' },
+  };
+  process.stdout.write(JSON.stringify(out) + '\n');
 }
 
 async function receive(line) {
@@ -92,14 +126,60 @@ process.stdin.on('close', stop);
 process.stdin.setEncoding('utf8');
 (async () => {
   let buffer = '';
+  let discarding = false;
+  let discardPrefix = '';
   for await (const chunk of process.stdin) {
-    buffer += chunk;
+    let data = chunk;
+    if (discarding) {
+      const nl = data.indexOf('\n');
+      if (nl === -1) {
+        if (discardPrefix.length < ID_PREFIX_LIMIT) {
+          discardPrefix += data.slice(0, ID_PREFIX_LIMIT - discardPrefix.length);
+        }
+        continue;
+      }
+      if (discardPrefix.length < ID_PREFIX_LIMIT) {
+        discardPrefix += data.slice(0, Math.min(nl, ID_PREFIX_LIMIT - discardPrefix.length));
+      }
+      handleOversizedLine(discardPrefix);
+      discarding = false;
+      discardPrefix = '';
+      data = data.slice(nl + 1);
+      if (!data) continue;
+    }
+
+    const nlInData = data.indexOf('\n');
+    if (nlInData === -1) {
+      if (buffer.length + data.length > MAX_LINE) {
+        discarding = true;
+        const need = Math.max(0, ID_PREFIX_LIMIT - buffer.length);
+        discardPrefix = (need > 0 ? buffer + data.slice(0, need) : buffer).slice(0, ID_PREFIX_LIMIT);
+        buffer = '';
+      } else {
+        buffer += data;
+      }
+      continue;
+    }
+
+    buffer += data;
     let i;
     while ((i = buffer.indexOf('\n')) !== -1) {
-      if (i > MAX_LINE) return;
-      void receive(buffer.slice(0, i));
+      if (i > MAX_LINE) {
+        handleOversizedLine(buffer.slice(0, ID_PREFIX_LIMIT));
+        buffer = buffer.slice(i + 1);
+        continue;
+      }
+      const line = buffer.slice(0, i);
       buffer = buffer.slice(i + 1);
+      void receive(line);
     }
-    if (buffer.length > MAX_LINE) return;
+    if (buffer.length > MAX_LINE) {
+      discarding = true;
+      discardPrefix = buffer.slice(0, ID_PREFIX_LIMIT);
+      buffer = '';
+    }
+  }
+  if (discarding) {
+    handleOversizedLine(discardPrefix);
   }
 })().catch(() => { process.exitCode = 1; }).finally(stop);

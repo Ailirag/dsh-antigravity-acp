@@ -1,5 +1,7 @@
 'use strict';
 
+const TERMINAL_TOOL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'error', 'rejected']);
+
 class PromptWatchdog {
   constructor(idleMs = 300_000, workIdleMs = 1_800_000, onTimeout) {
     this.idleMs = idleMs;
@@ -37,10 +39,13 @@ class PromptWatchdog {
     if (this.disposed || this.fired) return;
     const update = notification?.update;
     if (update && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')) {
-      if (update.status === 'completed' || update.status === 'failed') {
-        this.tools.delete(update.toolCallId);
-      } else if (update.sessionUpdate === 'tool_call' || update.status === 'pending' || update.status === 'in_progress') {
-        this.tools.add(update.toolCallId);
+      const id = typeof update.toolCallId === 'string' && update.toolCallId ? update.toolCallId : null;
+      if (id) {
+        if (TERMINAL_TOOL_STATUSES.has(update.status)) {
+          this.tools.delete(id);
+        } else if (update.sessionUpdate === 'tool_call' || update.status === 'pending' || update.status === 'in_progress') {
+          this.tools.add(id);
+        }
       }
     }
     this.arm();

@@ -4,6 +4,7 @@ const os = require('node:os');
 const { connect, redact } = require('./acp.cjs');
 
 const CACHE_MS = 60_000;
+const ERROR_CACHE_MS = 30_000;
 const MAX_SESSIONS = 64;
 
 function intOrZero(v) {
@@ -37,7 +38,9 @@ function addUsage(target, usage) {
  * Tracks native ACP metadata (CLI version, Antigravity subscription tier,
  * prompt capabilities, live context window fill, and session/total token usage).
  */
-function createStatusTracker({ resolveExe, verifyExe, cwdFallback } = {}) {
+function createStatusTracker({ resolveExe, verifyExe, cwdFallback, connect: connectFn, now: nowFn } = {}) {
+  const openWire = typeof connectFn === 'function' ? connectFn : connect;
+  const getNow = typeof nowFn === 'function' ? nowFn : Date.now;
   let cliVersion = null;
   let tier = null;
   let promptCapabilities = null;
@@ -88,7 +91,7 @@ function createStatusTracker({ resolveExe, verifyExe, cwdFallback } = {}) {
       };
     }
     lastError = null;
-    updatedAt = Date.now();
+    updatedAt = getNow();
   }
 
   function recordSessionCreated(created) {
@@ -104,7 +107,7 @@ function createStatusTracker({ resolveExe, verifyExe, cwdFallback } = {}) {
       availableModelCount = avail.length;
     }
     lastError = null;
-    updatedAt = Date.now();
+    updatedAt = getNow();
   }
 
   function recordUsageUpdate(sessionId, update) {
@@ -117,8 +120,8 @@ function createStatusTracker({ resolveExe, verifyExe, cwdFallback } = {}) {
     entry.contextUsed = used;
     entry.contextSize = size;
     entry.contextPercent = Math.min(100, Math.round((used / size) * 1000) / 10);
-    entry.updatedAt = Date.now();
-    updatedAt = Date.now();
+    entry.updatedAt = getNow();
+    updatedAt = getNow();
   }
 
   function recordTurnUsage(sessionId, model, usage) {
@@ -128,9 +131,9 @@ function createStatusTracker({ resolveExe, verifyExe, cwdFallback } = {}) {
     if (entry) {
       addUsage(entry, usage);
       if (typeof model === 'string' && model) entry.model = model;
-      entry.updatedAt = Date.now();
+      entry.updatedAt = getNow();
     }
-    updatedAt = Date.now();
+    updatedAt = getNow();
   }
 
   function recordError(err) {
@@ -177,12 +180,22 @@ function createStatusTracker({ resolveExe, verifyExe, cwdFallback } = {}) {
   }
 
   async function probe({ refresh = false, signal, sessionId } = {}) {
-    const now = Date.now();
+    const now = getNow();
     if (!refresh && (tier || cliVersion) && now - updatedAt < CACHE_MS) {
       return snapshot(sessionId);
     }
+    if (!refresh && lastError && lastProbeAt > 0 && now - lastProbeAt < ERROR_CACHE_MS) {
+      return {
+        ...snapshot(sessionId),
+        ok: false,
+        reason: lastError,
+      };
+    }
     if (pendingProbe) {
-      await pendingProbe;
+      const result = await pendingProbe;
+      if (!result.ok && result.reason) {
+        return { ...snapshot(sessionId), ok: false, reason: result.reason };
+      }
       return snapshot(sessionId);
     }
 
@@ -197,32 +210,46 @@ function createStatusTracker({ resolveExe, verifyExe, cwdFallback } = {}) {
         if (typeof verifyExe === 'function') {
           await verifyExe(exe, signal);
         }
+        if (signal?.aborted) {
+          const err = Error('Antigravity ACP probe cancelled');
+          err.kind = 'aborted';
+          throw err;
+        }
         const cwd = cwdFallback || os.tmpdir();
-        wire = connect(exe, cwd, {
+        wire = openWire(exe, cwd, {
           onPermission() { return undefined; },
         });
         const init = await wire.rpc('initialize', {
           protocolVersion: 1,
           clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-        });
+        }, undefined, signal);
         if (init?.protocolVersion !== 1) throw Error('Antigravity ACP protocol mismatch');
         recordInit(init);
-        const created = await wire.rpc('session/new', { cwd, mcpServers: [] });
+        const created = await wire.rpc('session/new', { cwd, mcpServers: [] }, undefined, signal);
         sid = created?.sessionId;
         recordSessionCreated(created);
-        lastProbeAt = Date.now();
+        lastProbeAt = getNow();
         return snapshot(sessionId);
       } catch (err) {
+        if (err?.kind === 'aborted' || signal?.aborted) {
+          const raw = err instanceof Error ? err.message : String(err ?? 'ACP status check cancelled');
+          const reason = redact(raw).slice(0, 300) || 'ACP status check cancelled';
+          return {
+            ...snapshot(sessionId),
+            ok: false,
+            reason,
+          };
+        }
         recordError(err);
-        lastProbeAt = Date.now();
+        lastProbeAt = getNow();
         return {
           ...snapshot(sessionId),
           ok: false,
           reason: lastError,
         };
       } finally {
-        if (sid && wire?.alive) {
-          await wire.rpc('session/close', { sessionId: sid }).catch(() => {});
+        if (sid && wire?.alive && !signal?.aborted) {
+          await wire.rpc('session/close', { sessionId: sid }, 2000).catch(() => {});
         }
         await wire?.close().catch(() => {});
       }
@@ -246,4 +273,4 @@ function createStatusTracker({ resolveExe, verifyExe, cwdFallback } = {}) {
   };
 }
 
-module.exports = { createStatusTracker, CACHE_MS };
+module.exports = { createStatusTracker, CACHE_MS, ERROR_CACHE_MS };
